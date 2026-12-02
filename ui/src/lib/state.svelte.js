@@ -10,6 +10,8 @@ export const app = $state({
   stats: null, // GET /api/stats
   status: null, // GET /api/status
   models: { models: [], default: '', active: '', switchable: false }, // active '' = the default
+  sessions: [], // the conversations in the sidebar, newest first
+  sessionQuery: '', // the sidebar's search
 })
 
 function stored(key, def) {
@@ -27,18 +29,21 @@ function keep(key, value) {
   }
 }
 
-// What the chat shows around the conversation, per device: the list of conversations, and focus (no side panels
-// at all, menu included).
-export const layout = $state({ list: stored('athena.list', '1') === '1', focus: stored('athena.focus', '0') === '1' })
+// The sidebar (menu and conversations): open or folded to icons, per device. On a phone it is a drawer instead,
+// open only until the next page.
+export const layout = $state({ sidebar: stored('athena.sidebar', '1') === '1', drawer: false })
 
-export function toggleList() {
-  layout.list = !layout.list
-  keep('athena.list', layout.list ? '1' : '0')
+export function toggleSidebar() {
+  layout.sidebar = !layout.sidebar
+  keep('athena.sidebar', layout.sidebar ? '1' : '0')
 }
 
-export function toggleFocus() {
-  layout.focus = !layout.focus
-  keep('athena.focus', layout.focus ? '1' : '0')
+export async function refreshSessions() {
+  try {
+    app.sessions = (await get('/sessions?q=' + encodeURIComponent(app.sessionQuery))).sessions
+  } catch (e) {
+    toast(e.message)
+  }
 }
 
 function parse(hash) {
@@ -48,6 +53,7 @@ function parse(hash) {
 
 window.addEventListener('hashchange', () => {
   app.route = parse(location.hash)
+  layout.drawer = false
 })
 
 export function go(view, id = '') {
@@ -102,9 +108,11 @@ export function startOwnerStream() {
   refreshCounts()
   refreshStats()
   refreshModels()
+  refreshSessions()
   const iv = setInterval(refreshStats, 30000)
   const close = stream('/events', (type, data) => {
     refreshCounts()
+    if (type === 'notification') refreshSessions() // a job ran: its conversation is new
     if (type === 'notification' && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
       new Notification(data.title, { body: (data.body || '').slice(0, 200) })
     }

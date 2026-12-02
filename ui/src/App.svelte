@@ -1,8 +1,8 @@
 <script>
   import { onMount } from 'svelte'
-  import { app, layout, startOwnerStream } from './lib/state.svelte.js'
+  import { app, layout, go, startOwnerStream, refreshSessions, toggleSidebar } from './lib/state.svelte.js'
   import { t } from './lib/i18n.js'
-  import { num } from './lib/format.js'
+  import { num, when } from './lib/format.js'
   import Icon from './lib/Icon.svelte'
   import Chat from './views/Chat.svelte'
   import Overview from './views/Overview.svelte'
@@ -21,9 +21,6 @@
     { id: 'activity', label: t('Activity'), icon: 'activity' },
     { id: 'settings', label: t('Settings'), icon: 'settings' },
   ]
-  // the phone's bottom bar has room for five; the rest are under More
-  const bottom = ['chat', 'overview', 'approvals', 'memory']
-  let more = $state(false)
 
   onMount(() => startOwnerStream())
 
@@ -33,37 +30,82 @@
     return 0
   }
 
+  function newChat() {
+    go('chat')
+    layout.drawer = false
+  }
+
   let serversUp = $derived(app.status ? app.status.servers.filter((s) => s.up).length : 0)
   let serversAll = $derived(app.status ? app.status.servers.length : 0)
-  let moreBadge = $derived(views.filter((v) => !bottom.includes(v.id)).reduce((n, v) => n + badge(v.id), 0))
+  let waiting = $derived(views.reduce((n, v) => n + badge(v.id), 0))
+  let current = $derived(views.find((v) => v.id === app.route.view)?.label || '')
 </script>
 
-<div class="shell" class:focus={layout.focus && app.route.view === 'chat'}>
+<!-- one sidebar, as in Claude: the menu, then the conversations. Folded to icons on wide screens, a drawer on phones -->
+<div class="shell" class:folded={!layout.sidebar} class:drawer={layout.drawer}>
   <nav class="rail" aria-label={t('Main')}>
-    <a class="brand" href="#/chat">Athena</a>
+    <div class="rail-top">
+      <a class="brand" href="#/chat">Athena</a>
+      <button class="ghost icon-btn rail-fold" onclick={toggleSidebar} aria-pressed={!layout.sidebar}
+        title={layout.sidebar ? t('Fold the sidebar') : t('Open the sidebar')} aria-label={t('Sidebar')}><Icon name="sidebar" /></button>
+      <button class="ghost icon-btn rail-close" onclick={() => (layout.drawer = false)} aria-label={t('Close')}><Icon name="close" /></button>
+    </div>
+    <button class="primary rail-new" onclick={newChat} title={t('New conversation')}><Icon name="plus" size={15} /><span>{t('New chat')}</span></button>
     <div class="rail-links">
       {#each views as v}
-        <a href={'#/' + v.id} class:active={app.route.view === v.id}>
+        <a href={'#/' + v.id} class:active={app.route.view === v.id && !(v.id === 'chat' && app.route.id)} title={v.label}>
           <Icon name={v.icon} />
           <span>{v.label}</span>
           {#if badge(v.id) > 0}<span class="count">{badge(v.id)}</span>{/if}
         </a>
       {/each}
     </div>
+    <div class="recents">
+      <div class="label recents-head">{t('Conversations')} <span class="num">{app.sessions.length}</span></div>
+      <div class="search">
+        <Icon name="search" size={15} />
+        <input type="search" placeholder={t('Search conversations')} bind:value={app.sessionQuery} oninput={refreshSessions}
+          aria-label={t('Search conversations')} />
+      </div>
+      <ul>
+        {#each app.sessions as s (s.id)}
+          <li>
+            <a href={'#/chat/' + s.id} class:active={app.route.view === 'chat' && s.id === app.route.id}>
+              <span class="s-title">{s.title || t('New conversation')}</span>
+              <span class="s-meta">
+                <span class="mono-sm">{when(s.updated_at)}</span>
+                {#if s.principal !== 'user'}<span class="tag">{t('job')}</span>{/if}
+                {#if s.tainted}<span class="tag warn" title={t('Has read outside text')}>{t('ext')}</span>{/if}
+              </span>
+            </a>
+          </li>
+        {:else}
+          <li class="empty-note">{app.sessionQuery ? t('No match.') : t('No conversations yet.')}</li>
+        {/each}
+      </ul>
+    </div>
     <div class="rail-foot">
-      <div class="label">{t('System')}</div>
-      <div class="foot-row"><span class="dot" class:ok={app.online} class:bad={!app.online}></span>{app.online ? t('Online') : t('Offline')}</div>
+      <div class="foot-row"><span class="dot" class:ok={app.online} class:bad={!app.online}></span>{app.online ? t('Online') : t('Offline')}
+        {#if app.status}<span class="mono-sm">{t('Tools')} <b class="num">{serversUp}/{serversAll}</b></span>{/if}
+        {#if app.stats}<span class="mono-sm">{t('Today')} <b class="num">{num(app.stats.turns_24h)}</b></span>{/if}
+      </div>
       {#if app.status}
-        <div class="foot-row mono-sm">{t('Tools')} <b class="num">{serversUp}/{serversAll}</b></div>
         <div class="foot-row mono-sm" title={t('The model Athena uses now')}>{app.models.active || app.models.default || app.status.info.model}</div>
-      {/if}
-      {#if app.stats}
-        <div class="foot-row mono-sm">{t('Today')} <b class="num">{num(app.stats.turns_24h)}</b> {t('turns')}</div>
       {/if}
     </div>
   </nav>
+  {#if layout.drawer}<button class="drawer-backdrop" aria-label={t('Close')} onclick={() => (layout.drawer = false)}></button>{/if}
 
   <main class="main">
+    {#if app.route.view !== 'chat'}
+      <!-- phones only: the chat has this button in its own header -->
+      <div class="phonebar">
+        <button class="ghost icon-btn menu-btn" onclick={() => (layout.drawer = true)} aria-label={t('Menu')}>
+          <Icon name="menu" />{#if waiting}<span class="menu-dot"></span>{/if}
+        </button>
+        <span class="phonebar-title">{current}</span>
+      </div>
+    {/if}
     {#if app.route.view === 'chat'}
       <Chat id={app.route.id} />
     {:else if app.route.view === 'overview' || app.route.view === 'status'}
@@ -82,34 +124,6 @@
       <div class="page"><p class="muted">{t('Nothing here.')} <a href="#/chat">{t('Back to chat')}</a></p></div>
     {/if}
   </main>
-
-  <nav class="tabbar" aria-label={t('Main')}>
-    {#each views.filter((v) => bottom.includes(v.id)) as v}
-      <a href={'#/' + v.id} class:active={app.route.view === v.id} onclick={() => (more = false)}>
-        <Icon name={v.icon} size={20} />
-        <span>{v.label}</span>
-        {#if badge(v.id) > 0}<span class="count">{badge(v.id)}</span>{/if}
-      </a>
-    {/each}
-    <button class:active={more || !bottom.includes(app.route.view)} onclick={() => (more = !more)} aria-expanded={more}>
-      <Icon name="more" size={20} />
-      <span>{t('More')}</span>
-      {#if moreBadge > 0}<span class="count">{moreBadge}</span>{/if}
-    </button>
-  </nav>
-
-  {#if more}
-    <button class="sheet-backdrop" aria-label={t('Close')} onclick={() => (more = false)}></button>
-    <div class="sheet" role="dialog" aria-label={t('More')}>
-      {#each views.filter((v) => !bottom.includes(v.id)) as v}
-        <a href={'#/' + v.id} onclick={() => (more = false)}>
-          <Icon name={v.icon} />
-          <span>{v.label}</span>
-          {#if badge(v.id) > 0}<span class="count">{badge(v.id)}</span>{/if}
-        </a>
-      {/each}
-    </div>
-  {/if}
 
   {#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}
 </div>

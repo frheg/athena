@@ -211,3 +211,7 @@ what seemed right, and any of them can be changed. Newest last.
     models in `REASONING_MODELS` only; the picker shows only for those. Auto is `REASONING_DEFAULT`, low unless set
     (asked for), because a chat template's own default is often high and makes every answer slow to start; jobs
     get it too. `template` leaves the effort to the chat template. The effort each call used is in the audit log.
+69. **One sidebar, as in Claude** (asked for). The conversations moved out of their own pane into the main
+    sidebar, under the menu: New chat, the pages, then the conversations with search, then the system line. The
+    sidebar folds to icons (per device), which replaces 66's two toggles (conversation list and focus). On phones
+    the sidebar is a drawer opened from the menu button at the top left, instead of the tab bar and its More sheet.

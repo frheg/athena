@@ -2,8 +2,8 @@
   import { untrack } from 'svelte'
   import { get, post, patch, put, del, stream, upload } from '../lib/api.js'
   import { t } from '../lib/i18n.js'
-  import { when, num, dur, bytes } from '../lib/format.js'
-  import { app, go, toast, onOwnerEvent, refreshStats, refreshModels, layout, toggleList, toggleFocus } from '../lib/state.svelte.js'
+  import { num, dur, bytes } from '../lib/format.js'
+  import { app, go, toast, onOwnerEvent, refreshStats, refreshModels, refreshSessions, layout } from '../lib/state.svelte.js'
   import Icon from '../lib/Icon.svelte'
   import Kpi from '../lib/Kpi.svelte'
   import Answer from './parts/Answer.svelte'
@@ -19,9 +19,6 @@
 
   let { id = '' } = $props()
 
-  let sessions = $state([])
-  let q = $state('')
-  let showList = $state(false)
   let data = $state(null) // {session, messages, turns, tool_calls, approvals}
   let input = $state('')
   let sending = $state(false)
@@ -38,13 +35,8 @@
   const MAX_FILES = 10
   const MAX_MB = 20
 
-  async function loadSessions() {
-    try {
-      sessions = (await get('/sessions?q=' + encodeURIComponent(q))).sessions
-    } catch (e) {
-      toast(e.message)
-    }
-  }
+  // the list lives in the sidebar (App); the chat only tells it when a conversation changed
+  const loadSessions = refreshSessions
 
   async function load(sid) {
     if (!sid) {
@@ -361,7 +353,6 @@
   $effect(() => () => untrack(() => voiceMode.on && stopLive()))
 
   $effect(() => {
-    untrack(loadSessions)
     return onOwnerEvent((type) => {
       if (type.startsWith('approval') && id) reloadSoon()
     })
@@ -385,42 +376,12 @@
 </script>
 
 <div class="chat">
-  <aside class="sessions" class:show={showList} class:hidden={!layout.list || layout.focus}>
-    <div class="sessions-head">
-      <div class="row">
-        <span class="label grow">{t('Conversations')} <span class="num">{sessions.length}</span></span>
-        <button class="primary" onclick={() => { go('chat'); showList = false }}><Icon name="plus" size={15} />{t('New')}</button>
-      </div>
-      <div class="search">
-        <Icon name="search" size={15} />
-        <input type="search" placeholder={t('Search conversations')} bind:value={q} oninput={loadSessions} aria-label={t('Search conversations')} />
-      </div>
-    </div>
-    <ul>
-      {#each sessions as s (s.id)}
-        <li>
-          <a href={'#/chat/' + s.id} class:active={s.id === id} onclick={() => (showList = false)}>
-            <span class="s-title">{s.title || t('New conversation')}</span>
-            <span class="s-meta">
-              <span class="mono-sm">{when(s.updated_at)}</span>
-              {#if s.principal !== 'user'}<span class="tag">{t('job')}</span>{/if}
-              {#if s.tainted}<span class="tag warn" title={t('Has read outside text')}>{t('ext')}</span>{/if}
-            </span>
-          </a>
-        </li>
-      {:else}
-        <li class="empty-note">{q ? t('No match.') : t('No conversations yet.')}</li>
-      {/each}
-    </ul>
-  </aside>
-
   <section class="conversation">
     <header class="conv-head">
-      <button class="ghost icon-btn list-toggle" onclick={() => (showList = !showList)} aria-label={t('Conversations')}><Icon name="menu" /></button>
-      {#if !layout.focus}
-        <button class="ghost icon-btn list-toggle-wide" onclick={toggleList} aria-pressed={layout.list}
-          title={layout.list ? t('Hide the conversations') : t('Show the conversations')} aria-label={t('Conversations')}><Icon name="sidebar" /></button>
-      {/if}
+      <!-- phones: opens the sidebar drawer (menu and conversations) -->
+      <button class="ghost icon-btn menu-btn" onclick={() => (layout.drawer = true)} aria-label={t('Menu')}>
+        <Icon name="menu" />{#if app.approvals}<span class="menu-dot"></span>{/if}
+      </button>
       <div class="conv-title">
         <h3>{data ? data.session.title || t('New conversation') : t('New conversation')}</h3>
         {#if totals}
@@ -437,8 +398,6 @@
         <button class="ghost icon-btn" onclick={rename} title={t('Rename')} aria-label={t('Rename')}><Icon name="edit" size={16} /></button>
         <button class="ghost icon-btn" onclick={archive} title={t('Archive')} aria-label={t('Archive')}><Icon name="trash" size={16} /></button>
       {/if}
-      <button class="ghost icon-btn" onclick={toggleFocus} aria-pressed={layout.focus}
-        title={layout.focus ? t('Show the menu and conversations') : t('Focus: hide the menu and conversations')} aria-label={t('Focus')}><Icon name={layout.focus ? 'collapse' : 'expand'} size={16} /></button>
     </header>
 
     <div class="messages" bind:this={scroller}>

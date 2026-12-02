@@ -58,6 +58,8 @@ services:
       FILES_URL: http://files:8080
       FILES_TOKEN: ${TOKEN_FILES}
       VISION_MODELS: ${VISION_MODELS}
+      REASONING_MODELS: ${REASONING_MODELS}
+      REASONING_DEFAULT: ${REASONING_DEFAULT}
       TTS_URL: http://speech:8080/v1
       TTS_TOKEN: ${TOKEN_SPEECH}
       POSE_URL: http://pose:8080

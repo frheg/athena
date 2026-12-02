@@ -82,6 +82,36 @@ func TestStreamToolCallsWakeAndFallback(t *testing.T) {
 	}
 }
 
+func TestReasoningEffort(t *testing.T) {
+	var sent []any // chat_template_kwargs of each request, nil when left out
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body["chat_template_kwargs"])
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+	base := &Client{Primary: Endpoint{URL: srv.URL, Model: "thinker"}, Reasons: func(m string) bool { return m == "thinker" }}
+	for _, c := range []*Client{
+		base.WithReasoning("low"), // sent
+		base.WithReasoning(""),    // the template's default: left out
+		base.With(Endpoint{URL: srv.URL, Model: "plain"}).WithReasoning("high"), // a model without the setting: left out
+		{Primary: base.Primary, Reasoning: "max"},                               // no Reasons: left out
+	} {
+		if _, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, Events{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `[{"reasoning_effort":"low"},null,null,null]`
+	if got, _ := json.Marshal(sent); string(got) != want {
+		t.Errorf("chat_template_kwargs sent: %s, want %s", got, want)
+	}
+	if !ValidReasoning("xhigh") || ValidReasoning("") || ValidReasoning("extreme") {
+		t.Error("ValidReasoning")
+	}
+}
+
 func TestThinkFilterAcrossChunks(t *testing.T) {
 	f := &thinkFilter{}
 	out := ""

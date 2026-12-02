@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,6 +107,26 @@ type Client struct {
 	WakeDeadline      time.Duration // how long to wait for a starting model, default 3 min
 	Temperature       float64
 	MaxTokens         int
+	// Reasoning is the reasoning effort to ask for ("" = the chat template's default). It is sent as
+	// chat_template_kwargs.reasoning_effort, to the models Reasons names only (nil: none).
+	Reasoning string
+	Reasons   func(model string) bool
+}
+
+// ReasoningEfforts are the efforts a conversation may pick, least to most.
+var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// ValidReasoning reports whether s is one of ReasoningEfforts.
+func ValidReasoning(s string) bool {
+	return slices.Contains(ReasoningEfforts, s)
+}
+
+// EffortFor is the reasoning effort sent to model: Reasoning when the model takes one, else "".
+func (c *Client) EffortFor(model string) string {
+	if c.Reasons == nil || !c.Reasons(model) {
+		return ""
+	}
+	return c.Reasoning
 }
 
 // ErrUnavailable means neither endpoint answered.
@@ -164,6 +185,9 @@ func (c *Client) call(ctx context.Context, ep Endpoint, msgs []Message, tools []
 	}
 	if c.MaxTokens > 0 {
 		body["max_tokens"] = c.MaxTokens
+	}
+	if effort := c.EffortFor(ep.Model); effort != "" {
+		body["chat_template_kwargs"] = map[string]any{"reasoning_effort": effort}
 	}
 	payload, _ := json.Marshal(body)
 	deadline := time.Now().Add(c.WakeDeadline)

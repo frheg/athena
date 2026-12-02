@@ -19,7 +19,8 @@ type Model struct {
 	Description string `json:"description,omitempty"`
 	Loaded      bool   `json:"loaded"` // known to be in memory now (llama-swap reports it); others may take a while to start
 	Default     bool   `json:"default"`
-	Vision      bool   `json:"vision,omitempty"` // it can see images (set by core from VISION_MODELS)
+	Vision      bool   `json:"vision,omitempty"`    // it can see images (set by core from VISION_MODELS)
+	Reasoning   bool   `json:"reasoning,omitempty"` // it takes a reasoning effort (set by core from REASONING_MODELS)
 }
 
 // NamedEndpoint is an endpoint the catalog asks for its models.
@@ -176,5 +177,12 @@ func (c *Client) With(ep Endpoint) *Client {
 	if strings.TrimRight(cl.Fallback.URL, "/") == strings.TrimRight(ep.URL, "/") && cl.Fallback.Model == ep.Model {
 		cl.Fallback = Endpoint{}
 	}
+	return &cl
+}
+
+// WithReasoning returns a copy of the client that asks for this reasoning effort ("" = the chat template's default).
+func (c *Client) WithReasoning(effort string) *Client {
+	cl := *c
+	cl.Reasoning = effort
 	return &cl
 }

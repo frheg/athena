@@ -200,3 +200,14 @@ what seemed right, and any of them can be changed. Newest last.
     for 15 s; now it is background within 3 s. The live panel shows the microphone's level, lets you pick the
     microphone, says when the browser holds sound back until the page is touched, and shows for a moment what it
     heard without the name (not sent).
+
+### Reasoning effort (later)
+
+68. **The reasoning effort is picked per conversation** (asked for: a quick chat and a hard question want different
+    amounts of thinking). The chat has a picker next to the model with the whole range the chat template knows: none,
+    minimal, low, medium, high, xhigh, max, and auto. It is stored with the conversation (`reasoning`, set with
+    `PATCH /api/sessions/{id}` or when the conversation is made) and applies from the next model call on, so a
+    change reaches a running answer's next round. Core sends it as `chat_template_kwargs.reasoning_effort`, to the
+    models in `REASONING_MODELS` only; the picker shows only for those. Auto is `REASONING_DEFAULT`, low unless set
+    (asked for), because a chat template's own default is often high and makes every answer slow to start; jobs
+    get it too. `template` leaves the effort to the chat template. The effort each call used is in the audit log.

@@ -15,6 +15,10 @@
 //	                    (OpenAI-compatible, base URL ending in /v1; optional)
 //	POSE_URL, POSE_TOKEN  the pose service, for the camera in live mode (optional; base URL without /v1)
 //	VISION_MODELS       models that can see images, comma-separated (* = all); others get a note instead
+//	REASONING_MODELS    models whose chat template takes a reasoning effort (chat_template_kwargs.reasoning_effort),
+//	                    comma-separated (* = all); a conversation can pick the effort for these
+//	REASONING_DEFAULT   the effort of a conversation that has not picked one: none, minimal, low, medium, high, xhigh,
+//	                    max, or template for the chat template's own (default low)
 //	NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_TO   the notify service for job results (optional; NOTIFY_TO default owner)
 //	REMINDERS_URL, REMINDERS_TOKEN        mcp-notes, whose due reminders core delivers every minute (optional)
 //	OWNER               the user's name inside Athena, default owner
@@ -194,6 +198,20 @@ func run(log *slog.Logger) error {
 		}
 		e.Vision = func(model string) bool { return seeing["*"] || seeing[model] }
 	}
+	if v := strings.TrimSpace(env.Str("REASONING_MODELS", "")); v != "" {
+		reasoning := map[string]bool{}
+		for _, m := range strings.Split(v, ",") {
+			reasoning[strings.TrimSpace(m)] = true
+		}
+		model.Reasons = func(m string) bool { return reasoning["*"] || reasoning[m] }
+	}
+	switch d := env.Str("REASONING_DEFAULT", "low"); {
+	case d == "template":
+	case llm.ValidReasoning(d):
+		e.ReasoningDefault = d
+	default:
+		return fmt.Errorf("REASONING_DEFAULT: %q is not one of %s, or template", d, strings.Join(llm.ReasoningEfforts, ", "))
+	}
 	var tts *speech.Client
 	if u := env.Str("TTS_URL", ""); u != "" {
 		tts = &speech.Client{URL: u, Token: env.Str("TTS_TOKEN", "")}
@@ -238,7 +256,8 @@ func run(log *slog.Logger) error {
 	ready := func(ctx context.Context) error { return st.DB.Ping(ctx) }
 	a := &api.API{E: e, Scheduler: sched, Memory: mem, Files: fc, Speech: tts, Pose: camera, Owner: env.Str("OWNER", "owner"), Token: env.Str("API_TOKEN", ""), Version: version, Ready: ready,
 		Info: map[string]any{"model": model.Primary.Model, "fallback_model": model.Fallback.Model, "policy_file": pol.file,
-			"memory": mem != nil, "notify": notifier != nil, "files": fc != nil, "speech": tts != nil, "camera": camera != nil, "vision_models": env.Str("VISION_MODELS", "")}}
+			"memory": mem != nil, "notify": notifier != nil, "files": fc != nil, "speech": tts != nil, "camera": camera != nil, "vision_models": env.Str("VISION_MODELS", ""),
+			"reasoning_models": env.Str("REASONING_MODELS", ""), "reasoning_default": e.ReasoningDefault}}
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", a.Handler())

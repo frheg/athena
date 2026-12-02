@@ -48,6 +48,7 @@ type Session struct {
 	Principal string    `json:"principal"`
 	Title     string    `json:"title"`
 	Tainted   bool      `json:"tainted"`
+	Reasoning string    `json:"reasoning"` // the reasoning effort picked for it, "" = the default
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -192,22 +193,22 @@ func notFound(err error) error {
 func (s *Store) CreateSession(ctx context.Context, id, owner, principal, title string) (Session, error) {
 	var x Session
 	err := s.DB.QueryRow(ctx, `INSERT INTO sessions (id, owner, principal, title) VALUES ($1,$2,$3,$4)
-		RETURNING id, owner, principal, title, tainted, created_at, updated_at`, id, owner, principal, title).
-		Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.CreatedAt, &x.UpdatedAt)
+		RETURNING id, owner, principal, title, tainted, reasoning, created_at, updated_at`, id, owner, principal, title).
+		Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.Reasoning, &x.CreatedAt, &x.UpdatedAt)
 	return x, err
 }
 
 // Session returns one conversation of owner.
 func (s *Store) Session(ctx context.Context, owner, id string) (Session, error) {
 	var x Session
-	err := s.DB.QueryRow(ctx, `SELECT id, owner, principal, title, tainted, created_at, updated_at FROM sessions
-		WHERE id = $1 AND owner = $2 AND NOT archived`, id, owner).Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.CreatedAt, &x.UpdatedAt)
+	err := s.DB.QueryRow(ctx, `SELECT id, owner, principal, title, tainted, reasoning, created_at, updated_at FROM sessions
+		WHERE id = $1 AND owner = $2 AND NOT archived`, id, owner).Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.Reasoning, &x.CreatedAt, &x.UpdatedAt)
 	return x, notFound(err)
 }
 
 // Sessions lists conversations, newest first, optionally matching a search in the title or messages.
 func (s *Store) Sessions(ctx context.Context, owner, q string, limit int) ([]Session, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, owner, principal, title, tainted, created_at, updated_at FROM sessions s
+	rows, err := s.DB.Query(ctx, `SELECT id, owner, principal, title, tainted, reasoning, created_at, updated_at FROM sessions s
 		WHERE owner = $1 AND NOT archived AND ($2 = '' OR title ILIKE '%'||$2||'%'
 		  OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role IN ('user','assistant') AND m.content ILIKE '%'||$2||'%'))
 		ORDER BY updated_at DESC LIMIT $3`, owner, q, limit)
@@ -216,7 +217,7 @@ func (s *Store) Sessions(ctx context.Context, owner, q string, limit int) ([]Ses
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) {
 		var x Session
-		err := r.Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.CreatedAt, &x.UpdatedAt)
+		err := r.Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.Reasoning, &x.CreatedAt, &x.UpdatedAt)
 		return x, err
 	})
 }
@@ -225,6 +226,16 @@ func (s *Store) Sessions(ctx context.Context, owner, q string, limit int) ([]Ses
 func (s *Store) UpdateSession(ctx context.Context, owner, id string, title *string, archive bool) error {
 	tag, err := s.DB.Exec(ctx, `UPDATE sessions SET title = COALESCE($3, title), archived = archived OR $4, updated_at = now()
 		WHERE id = $1 AND owner = $2`, id, owner, title, archive)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetReasoning sets the reasoning effort of a conversation ("" = the default). It does not move the conversation up
+// the list: picking an effort is not activity.
+func (s *Store) SetReasoning(ctx context.Context, owner, id, effort string) error {
+	tag, err := s.DB.Exec(ctx, `UPDATE sessions SET reasoning = $3 WHERE id = $1 AND owner = $2 AND NOT archived`, id, owner, effort)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

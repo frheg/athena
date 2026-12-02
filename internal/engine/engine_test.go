@@ -449,6 +449,38 @@ func TestActiveModel(t *testing.T) {
 	_ = r.e.Store.SetSetting(ctx, ActiveModel, "")
 }
 
+func TestReasoningPerConversation(t *testing.T) {
+	r := newRig(t, func([]llm.Message, []llm.Tool) map[string]any { return say("one") },
+		func([]llm.Message, []llm.Tool) map[string]any { return say("two") })
+	r.e.LLM.Reasons = func(m string) bool { return m == "fake" }
+	r.e.ReasoningDefault = "low"
+	ctx := context.Background()
+	sid := r.session(t)
+	turn, _ := r.e.Start(ctx, r.owner, sid, "user", "hi") // not picked: the default
+	r.wait(t, turn, "done")
+	if err := r.e.Store.SetReasoning(ctx, r.owner, sid, "max"); err != nil {
+		t.Fatal(err)
+	}
+	turn, _ = r.e.Start(ctx, r.owner, sid, "user", "again")
+	r.wait(t, turn, "done")
+	var efforts []string
+	for _, b := range r.model.raw {
+		var body struct {
+			Kwargs struct {
+				Effort string `json:"reasoning_effort"`
+			} `json:"chat_template_kwargs"`
+		}
+		_ = json.Unmarshal(b, &body)
+		efforts = append(efforts, body.Kwargs.Effort)
+	}
+	if strings.Join(efforts, ",") != "low,max" {
+		t.Fatalf("efforts sent: %v", efforts)
+	}
+	if err := r.e.Store.SetReasoning(ctx, "someone-else", sid, "none"); err != store.ErrNotFound {
+		t.Errorf("another owner set the effort: %v", err)
+	}
+}
+
 type fakeFiles struct{ text map[string]string }
 
 func (f fakeFiles) Text(_ context.Context, _, id string) (string, error) { return f.text[id], nil }

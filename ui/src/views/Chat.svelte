@@ -33,6 +33,8 @@
   // files on their way into the next message: {key, name, size, progress, file (when stored), error}
   let pending = $state([])
   let dragging = $state(false)
+  // the reasoning effort picked before a new conversation exists; it goes along when the conversation is made
+  let draftReasoning = $state('')
   const MAX_FILES = 10
   const MAX_MB = 20
 
@@ -173,10 +175,11 @@
     try {
       if (files.length) {
         // with files, a new conversation is made first and the message goes to it like any other
-        const sid = id || (await post('/sessions', {})).session.id
+        const sid = id || (await post('/sessions', { reasoning: draftReasoning })).session.id
         const r = await post('/sessions/' + sid + '/messages', { text, files })
         input = ''
         pending = []
+        draftReasoning = ''
         if (sid !== id) {
           await loadSessions()
           go('chat', sid)
@@ -185,8 +188,9 @@
         }
         follow(r.turn_id)
       } else if (!id) {
-        const r = await post('/sessions', { text })
+        const r = await post('/sessions', { text, reasoning: draftReasoning })
         input = ''
+        draftReasoning = ''
         await loadSessions()
         go('chat', r.session.id)
         follow(r.turn_id)
@@ -211,7 +215,8 @@
       if (!sid) {
         const now = new Date()
         const stamp = now.toLocaleDateString('sv-SE') + ' ' + now.toTimeString().slice(0, 5)
-        sid = (await post('/sessions', { title: 'Live ' + stamp })).session.id
+        sid = (await post('/sessions', { title: 'Live ' + stamp, reasoning: draftReasoning })).session.id
+        draftReasoning = ''
       }
       await startLive(sid, {
         camera: !!app.status?.info?.camera,
@@ -250,6 +255,20 @@
       toast(e.message)
     } finally {
       switching = false
+    }
+  }
+
+  // the reasoning effort is per conversation: it applies from the next model call on, a running answer included
+  async function pickReasoning(effort) {
+    if (!data) {
+      draftReasoning = effort
+      return
+    }
+    try {
+      await patch('/sessions/' + id, { reasoning: effort })
+      data.session.reasoning = effort
+    } catch (e) {
+      toast(e.message)
     }
   }
 
@@ -323,6 +342,8 @@
   let currentModel = $derived(app.models.models.find((m) => m.id === (current || app.models.default)) || {})
   let currentLoaded = $derived(currentModel.loaded)
   let currentSees = $derived(app.models.switchable ? !!currentModel.vision : !!app.models.default_vision)
+  let currentReasons = $derived(app.models.switchable ? !!currentModel.reasoning : !!app.models.default_reasoning)
+  let reasoning = $derived(data ? data.session.reasoning || '' : draftReasoning)
   let blindImages = $derived(!currentSees && pending.some((p) => p.file?.kind === 'image'))
 
   $effect(() => {
@@ -536,6 +557,14 @@
             </label>
           {:else if app.models.default}
             <span class="mono-sm">{app.models.default}</span>
+          {/if}
+          {#if currentReasons && app.models.reasoning_levels?.length}
+            <select class="reasoning-pick" value={reasoning} onchange={(e) => pickReasoning(e.currentTarget.value)}
+              title={t('How long the model thinks before it answers, in this conversation. More thinking is slower but can be better on hard questions.')}
+              aria-label={t('Reasoning effort')}>
+              <option value="">{t('Reasoning: auto ({l})', { l: app.models.reasoning_default || t('model default') })}</option>
+              {#each app.models.reasoning_levels as l (l)}<option value={l}>{t('Reasoning: {l}', { l })}</option>{/each}
+            </select>
           {/if}
           {#if canSpeak}
             <button type="button" class="ghost icon-btn read-aloud" class:on={player.auto} onclick={toggleAuto} aria-pressed={player.auto}

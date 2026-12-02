@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/frheg/athena/internal/engine"
 	"github.com/frheg/athena/internal/files"
 	"github.com/frheg/athena/internal/gate"
+	"github.com/frheg/athena/internal/llm"
 	"github.com/frheg/athena/internal/memory"
 	"github.com/frheg/athena/internal/pose"
 	"github.com/frheg/athena/internal/speech"
@@ -169,8 +171,9 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Title string `json:"title"`
-		Text  string `json:"text"` // optional first message
+		Title     string `json:"title"`
+		Text      string `json:"text"`      // optional first message
+		Reasoning string `json:"reasoning"` // optional reasoning effort, "" = the default
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
@@ -178,10 +181,21 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.Reasoning != "" && !llm.ValidReasoning(in.Reasoning) {
+		fail(w, bad("reasoning must be one of %s, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
+		return
+	}
 	s, err := a.E.Store.CreateSession(r.Context(), engine.NewID(), a.owner(r), "user", strings.TrimSpace(in.Title))
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	if in.Reasoning != "" {
+		if err := a.E.Store.SetReasoning(r.Context(), a.owner(r), s.ID, in.Reasoning); err != nil {
+			fail(w, err)
+			return
+		}
+		s.Reasoning = in.Reasoning
 	}
 	out := map[string]any{"session": s}
 	if strings.TrimSpace(in.Text) != "" {
@@ -227,16 +241,29 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) patchSession(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Title    *string `json:"title"`
-		Archived bool    `json:"archived"`
+		Title     *string `json:"title"`
+		Archived  bool    `json:"archived"`
+		Reasoning *string `json:"reasoning"` // "" = back to the default
 	}
 	if err := decode(r, &in); err != nil {
 		fail(w, err)
 		return
 	}
-	if err := a.E.Store.UpdateSession(r.Context(), a.owner(r), r.PathValue("id"), in.Title, in.Archived); err != nil {
-		fail(w, err)
-		return
+	if in.Reasoning != nil {
+		if *in.Reasoning != "" && !llm.ValidReasoning(*in.Reasoning) {
+			fail(w, bad("reasoning must be one of %s, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
+			return
+		}
+		if err := a.E.Store.SetReasoning(r.Context(), a.owner(r), r.PathValue("id"), *in.Reasoning); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	if in.Reasoning == nil || in.Title != nil || in.Archived {
+		if err := a.E.Store.UpdateSession(r.Context(), a.owner(r), r.PathValue("id"), in.Title, in.Archived); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -672,16 +699,24 @@ func (a *API) models(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	reasons := func(m string) bool { return a.E.LLM.Reasons != nil && a.E.LLM.Reasons(m) }
+	// the efforts a conversation may pick, and what it gets when it picks none ("" = the chat template's own)
+	effort := map[string]any{"reasoning_levels": llm.ReasoningEfforts, "reasoning_default": a.E.ReasoningDefault}
 	if a.E.Models == nil {
-		writeJSON(w, 200, map[string]any{"models": []any{}, "default": def, "active": active, "switchable": false,
-			"default_vision": a.E.Vision != nil && a.E.Vision(def)})
+		out := map[string]any{"models": []any{}, "default": def, "active": active, "switchable": false,
+			"default_vision": a.E.Vision != nil && a.E.Vision(def), "default_reasoning": reasons(def)}
+		maps.Copy(out, effort)
+		writeJSON(w, 200, out)
 		return
 	}
 	list, errs := a.E.Models.Models(r.Context())
 	for i := range list {
 		list[i].Vision = a.E.Vision != nil && a.E.Vision(list[i].ID)
+		list[i].Reasoning = reasons(list[i].ID)
 	}
-	writeJSON(w, 200, map[string]any{"models": list, "default": def, "active": active, "switchable": true, "errors": errs})
+	out := map[string]any{"models": list, "default": def, "active": active, "switchable": true, "errors": errs}
+	maps.Copy(out, effort)
+	writeJSON(w, 200, out)
 }
 
 // setActive switches the one model all of Athena uses ("" = back to the default). Only one LLM runs at a time, so

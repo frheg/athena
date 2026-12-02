@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -43,12 +44,15 @@ type Engine struct {
 	Memory Memory              // nil: no memory service
 	Files  Files               // nil: attachments are named, not read
 	// Vision reports whether a model can see images (nil: none can). Images go to the models it names only.
-	Vision  func(model string) bool
-	Hub     *Hub
-	Log     *slog.Logger
-	Zone    *time.Location
-	Name    string // the assistant's name in the system prompt
-	History int    // messages of history sent to the model, default 40
+	Vision func(model string) bool
+	// ReasoningDefault is the reasoning effort of a conversation that has not picked one ("" = the chat template's
+	// own). It reaches only the models the client's Reasons names.
+	ReasoningDefault string
+	Hub              *Hub
+	Log              *slog.Logger
+	Zone             *time.Location
+	Name             string // the assistant's name in the system prompt
+	History          int    // messages of history sent to the model, default 40
 	// OnDone is called when a turn ends (done or failed), for jobs and notifications. Optional.
 	OnDone func(t store.Turn, content string)
 	// OnWait is called when a turn stops to wait for approvals. Optional.
@@ -424,7 +428,7 @@ func (e *Engine) run(ctx context.Context, owner, sessionID, turnID, principal st
 			e.fail(owner, principal, sessionID, turnID, rounds, err)
 			return
 		}
-		client := e.client(ctx, turnID)
+		client := e.client(ctx, turnID).WithReasoning(cmp.Or(sess.Reasoning, e.ReasoningDefault))
 		vision := e.Vision != nil && e.Vision(client.Primary.Model)
 		hist, lastUser, err := e.history(ctx, owner, sessionID, vision)
 		if err != nil {
@@ -471,7 +475,8 @@ func (e *Engine) run(ctx context.Context, owner, sessionID, turnID, principal st
 			return
 		}
 		e.audit(ctx, owner, principal, sessionID, turnID, "model.call", "", map[string]any{"model": res.Model, "endpoint": res.Endpoint,
-			"tokens_in": res.TokensIn, "tokens_out": res.TokensOut, "tool_calls": len(res.ToolCalls), "round": rounds})
+			"tokens_in": res.TokensIn, "tokens_out": res.TokensOut, "tool_calls": len(res.ToolCalls), "round": rounds,
+			"reasoning": client.EffortFor(client.Primary.Model)})
 		_ = e.Store.SetTurn(ctx, turnID, "running", res.Model, "", rounds, res.TokensIn, res.TokensOut)
 
 		if len(res.ToolCalls) == 0 || finalRound {

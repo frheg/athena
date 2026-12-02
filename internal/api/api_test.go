@@ -105,6 +105,21 @@ func TestChatOverHTTP(t *testing.T) {
 	if out["session"].(map[string]any)["title"] != "hi there" {
 		t.Fatal("title", out["session"])
 	}
+	// the reasoning effort is per conversation; a bad one is refused, "" goes back to the default
+	if res, _ := do("PATCH", "/api/sessions/"+sid, `{"reasoning":"extreme"}`); res.StatusCode != 400 {
+		t.Fatal("a bad effort should be refused", res.StatusCode)
+	}
+	for _, effort := range []string{"high", ""} {
+		if res, _ := do("PATCH", "/api/sessions/"+sid, `{"reasoning":"`+effort+`"}`); res.StatusCode != 200 {
+			t.Fatal("effort", effort, res.StatusCode)
+		}
+		if _, out := do("GET", "/api/sessions/"+sid, ""); out["session"].(map[string]any)["reasoning"] != effort {
+			t.Fatal("effort not kept", effort, out["session"])
+		}
+	}
+	if res, out := do("POST", "/api/sessions", `{"title":"t","reasoning":"none"}`); res.StatusCode != 201 || out["session"].(map[string]any)["reasoning"] != "none" {
+		t.Fatal("a new conversation with an effort", res.StatusCode, out)
+	}
 	res, _ = do("POST", "/api/jobs", `{"name":"brief","schedule":"0 7 * * 1-5","prompt":"weather","enabled":true}`)
 	if res.StatusCode != 200 {
 		t.Fatal("job", res.StatusCode)

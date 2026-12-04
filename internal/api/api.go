@@ -182,7 +182,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.Reasoning != "" && !llm.ValidReasoning(in.Reasoning) {
-		fail(w, bad("reasoning must be one of %s, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
+		fail(w, bad("reasoning must be one of %s, off, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
 		return
 	}
 	s, err := a.E.Store.CreateSession(r.Context(), engine.NewID(), a.owner(r), "user", strings.TrimSpace(in.Title))
@@ -251,7 +251,7 @@ func (a *API) patchSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Reasoning != nil {
 		if *in.Reasoning != "" && !llm.ValidReasoning(*in.Reasoning) {
-			fail(w, bad("reasoning must be one of %s, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
+			fail(w, bad("reasoning must be one of %s, off, or empty for the default", strings.Join(llm.ReasoningEfforts, ", ")))
 			return
 		}
 		if err := a.E.Store.SetReasoning(r.Context(), a.owner(r), r.PathValue("id"), *in.Reasoning); err != nil {
@@ -699,12 +699,19 @@ func (a *API) models(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	reasons := func(m string) bool { return a.E.LLM.Reasons != nil && a.E.LLM.Reasons(m) }
-	// the efforts a conversation may pick, and what it gets when it picks none ("" = the chat template's own)
+	levels := func(m string) []string {
+		if a.E.LLM.Efforts == nil {
+			return nil
+		}
+		return a.E.LLM.Efforts(m)
+	}
+	// the scale a conversation picks on, and what it gets when it picks none ("" = the chat template's own); each
+	// model also says which levels it takes and what auto becomes for it
 	effort := map[string]any{"reasoning_levels": llm.ReasoningEfforts, "reasoning_default": a.E.ReasoningDefault}
 	if a.E.Models == nil {
 		out := map[string]any{"models": []any{}, "default": def, "active": active, "switchable": false,
-			"default_vision": a.E.Vision != nil && a.E.Vision(def), "default_reasoning": reasons(def)}
+			"default_vision": a.E.Vision != nil && a.E.Vision(def), "default_reasoning": len(levels(def)) > 0,
+			"default_reasoning_levels": levels(def), "default_reasoning_auto": llm.NearestReasoning(a.E.ReasoningDefault, levels(def))}
 		maps.Copy(out, effort)
 		writeJSON(w, 200, out)
 		return
@@ -712,7 +719,9 @@ func (a *API) models(w http.ResponseWriter, r *http.Request) {
 	list, errs := a.E.Models.Models(r.Context())
 	for i := range list {
 		list[i].Vision = a.E.Vision != nil && a.E.Vision(list[i].ID)
-		list[i].Reasoning = reasons(list[i].ID)
+		list[i].ReasoningLevels = levels(list[i].ID)
+		list[i].Reasoning = len(list[i].ReasoningLevels) > 0
+		list[i].ReasoningAuto = llm.NearestReasoning(a.E.ReasoningDefault, list[i].ReasoningLevels)
 	}
 	out := map[string]any{"models": list, "default": def, "active": active, "switchable": true, "errors": errs}
 	maps.Copy(out, effort)

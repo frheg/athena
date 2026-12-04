@@ -334,8 +334,20 @@
   let currentModel = $derived(app.models.models.find((m) => m.id === (current || app.models.default)) || {})
   let currentLoaded = $derived(currentModel.loaded)
   let currentSees = $derived(app.models.switchable ? !!currentModel.vision : !!app.models.default_vision)
-  let currentReasons = $derived(app.models.switchable ? !!currentModel.reasoning : !!app.models.default_reasoning)
-  let reasoning = $derived(data ? data.session.reasoning || '' : draftReasoning)
+  // the levels the current model takes (its own names, least to most) and what auto becomes for it
+  let reasoningLevels = $derived((app.models.switchable ? currentModel.reasoning_levels : app.models.default_reasoning_levels) || [])
+  let reasoningAuto = $derived((app.models.switchable ? currentModel.reasoning_auto : app.models.default_reasoning_auto) || '')
+  let reasoning = $derived(nearestLevel(data ? data.session.reasoning || '' : draftReasoning, reasoningLevels))
+
+  // as core's llm.NearestReasoning: a level the model does not take shows as the nearest one it does (off = none)
+  function nearestLevel(want, levels) {
+    if (!want || !levels.length || levels.includes(want)) return want
+    const rank = (l) => (l === 'off' ? 0 : (app.models.reasoning_levels || []).indexOf(l))
+    return levels.reduce((best, l) => {
+      const d = Math.abs(rank(l) - rank(want)), bd = Math.abs(rank(best) - rank(want))
+      return d < bd || (d === bd && rank(l) < rank(best)) ? l : best
+    })
+  }
   let blindImages = $derived(!currentSees && pending.some((p) => p.file?.kind === 'image'))
 
   $effect(() => {
@@ -517,12 +529,12 @@
           {:else if app.models.default}
             <span class="mono-sm">{app.models.default}</span>
           {/if}
-          {#if currentReasons && app.models.reasoning_levels?.length}
+          {#if reasoningLevels.length}
             <select class="reasoning-pick" value={reasoning} onchange={(e) => pickReasoning(e.currentTarget.value)}
               title={t('How long the model thinks before it answers, in this conversation. More thinking is slower but can be better on hard questions.')}
               aria-label={t('Reasoning effort')}>
-              <option value="">{t('Reasoning: auto ({l})', { l: app.models.reasoning_default || t('model default') })}</option>
-              {#each app.models.reasoning_levels as l (l)}<option value={l}>{t('Reasoning: {l}', { l })}</option>{/each}
+              <option value="">{t('Reasoning: auto ({l})', { l: reasoningAuto || t('model default') })}</option>
+              {#each reasoningLevels as l (l)}<option value={l}>{t('Reasoning: {l}', { l })}</option>{/each}
             </select>
           {/if}
           {#if canSpeak}

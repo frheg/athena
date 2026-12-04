@@ -21,6 +21,9 @@ type Model struct {
 	Default     bool   `json:"default"`
 	Vision      bool   `json:"vision,omitempty"`    // it can see images (set by core from VISION_MODELS)
 	Reasoning   bool   `json:"reasoning,omitempty"` // it takes a reasoning effort (set by core from REASONING_MODELS)
+	// the levels it takes, least to most, and the one a conversation that picked none gets
+	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
+	ReasoningAuto   string   `json:"reasoning_auto,omitempty"`
 }
 
 // NamedEndpoint is an endpoint the catalog asks for its models.

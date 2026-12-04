@@ -215,3 +215,8 @@ what seemed right, and any of them can be changed. Newest last.
     sidebar, under the menu: New chat, the pages, then the conversations with search, then the system line. The
     sidebar folds to icons (per device), which replaces 66's two toggles (conversation list and focus). On phones
     the sidebar is a drawer opened from the menu button at the top left, instead of the tab bar and its More sheet.
+70. **Models name their own reasoning levels** (asked for: Qwen4 takes only off, low, high, xhigh, and its chat
+    template fails on any other). A conversation picks on one scale (none ... max, 68); `REASONING_MODELS` may list
+    a model's own levels least to most (`qwen4=off|low|high|xhigh`, off standing for none), and core sends the
+    level nearest the pick, a tie going to the lower. The picker shows the current model's levels, and auto shows
+    what REASONING_DEFAULT becomes for it. A model listed without levels takes the whole scale, as before.

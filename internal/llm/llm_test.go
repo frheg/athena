@@ -92,23 +92,39 @@ func TestReasoningEffort(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
 	}))
 	defer srv.Close()
-	base := &Client{Primary: Endpoint{URL: srv.URL, Model: "thinker"}, Reasons: func(m string) bool { return m == "thinker" }}
+	levels, err := ParseReasoningModels("thinker, qwen=off|low|high|xhigh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &Client{Primary: Endpoint{URL: srv.URL, Model: "thinker"}, Efforts: func(m string) []string { return levels[m] }}
+	qwen := base.With(Endpoint{URL: srv.URL, Model: "qwen"})
 	for _, c := range []*Client{
 		base.WithReasoning("low"), // sent
 		base.WithReasoning(""),    // the template's default: left out
 		base.With(Endpoint{URL: srv.URL, Model: "plain"}).WithReasoning("high"), // a model without the setting: left out
-		{Primary: base.Primary, Reasoning: "max"},                               // no Reasons: left out
+		{Primary: base.Primary, Reasoning: "max"},                               // no Efforts: left out
+		qwen.WithReasoning("none"),                                              // its own name for none
+		qwen.WithReasoning("max"),                                               // the most it takes
+		qwen.WithReasoning("medium"),                                            // between low and high: the lower
 	} {
 		if _, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, Events{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := `[{"reasoning_effort":"low"},null,null,null]`
+	want := `[{"reasoning_effort":"low"},null,null,null,{"enable_thinking":false,"reasoning_effort":"off"},{"reasoning_effort":"xhigh"},{"reasoning_effort":"low"}]`
 	if got, _ := json.Marshal(sent); string(got) != want {
 		t.Errorf("chat_template_kwargs sent: %s, want %s", got, want)
 	}
-	if !ValidReasoning("xhigh") || ValidReasoning("") || ValidReasoning("extreme") {
+	if !ValidReasoning("xhigh") || !ValidReasoning("off") || ValidReasoning("") || ValidReasoning("extreme") {
 		t.Error("ValidReasoning")
+	}
+	if got := NearestReasoning("minimal", []string{"off", "low", "high"}); got != "off" {
+		t.Errorf("minimal on off|low|high: %q", got)
+	}
+	for _, bad := range []string{"x=low|extreme", "x=high|low", "x="} {
+		if _, err := ParseReasoningModels(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
 

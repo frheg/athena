@@ -108,25 +108,90 @@ type Client struct {
 	Temperature       float64
 	MaxTokens         int
 	// Reasoning is the reasoning effort to ask for ("" = the chat template's default). It is sent as
-	// chat_template_kwargs.reasoning_effort, to the models Reasons names only (nil: none).
+	// chat_template_kwargs.reasoning_effort, to the models Efforts lists levels for (nil: none), as the nearest
+	// level that model takes.
 	Reasoning string
-	Reasons   func(model string) bool
+	Efforts   func(model string) []string // a model's own level names, least to most; nil or empty: it takes none
 }
 
-// ReasoningEfforts are the efforts a conversation may pick, least to most.
+// ReasoningEfforts is the scale a conversation picks on, least to most. A model may take only some of these, or
+// name them differently: "off" stands for none (Qwen4 says off, Inkling none).
 var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-// ValidReasoning reports whether s is one of ReasoningEfforts.
-func ValidReasoning(s string) bool {
-	return slices.Contains(ReasoningEfforts, s)
+// reasoningRank places a level on ReasoningEfforts; -1 when it is not on the scale.
+func reasoningRank(s string) int {
+	if s == "off" {
+		return 0
+	}
+	return slices.Index(ReasoningEfforts, s)
 }
 
-// EffortFor is the reasoning effort sent to model: Reasoning when the model takes one, else "".
-func (c *Client) EffortFor(model string) string {
-	if c.Reasons == nil || !c.Reasons(model) {
+// ValidReasoning reports whether s is a level on the scale (one of ReasoningEfforts, or off).
+func ValidReasoning(s string) bool {
+	return reasoningRank(s) >= 0
+}
+
+// NearestReasoning is the level in levels closest to want on the scale; a tie goes to the lower one, which answers
+// sooner. "" when want or levels is empty.
+func NearestReasoning(want string, levels []string) string {
+	if want == "" || len(levels) == 0 {
 		return ""
 	}
-	return c.Reasoning
+	if slices.Contains(levels, want) {
+		return want
+	}
+	best, bestDist := "", 0
+	for _, l := range levels {
+		d := reasoningRank(l) - reasoningRank(want)
+		if d < 0 {
+			d = -d
+		}
+		if best == "" || d < bestDist || (d == bestDist && reasoningRank(l) < reasoningRank(best)) {
+			best, bestDist = l, d
+		}
+	}
+	return best
+}
+
+// ParseReasoningModels reads REASONING_MODELS: "a,b=off|low|high" gives a the whole scale and b its own levels,
+// least to most. "*" stands for every model not named.
+func ParseReasoningModels(v string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, item := range strings.Split(v, ",") {
+		name, list, hasList := strings.Cut(strings.TrimSpace(item), "=")
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !hasList {
+			out[name] = ReasoningEfforts
+			continue
+		}
+		var levels []string
+		for _, l := range strings.Split(list, "|") {
+			l = strings.TrimSpace(l)
+			if !ValidReasoning(l) {
+				return nil, fmt.Errorf("REASONING_MODELS: %s: %q is not a level (%s, or off)", name, l, strings.Join(ReasoningEfforts, ", "))
+			}
+			if len(levels) > 0 && reasoningRank(l) <= reasoningRank(levels[len(levels)-1]) {
+				return nil, fmt.Errorf("REASONING_MODELS: %s: list the levels least to most, %q comes too late", name, l)
+			}
+			levels = append(levels, l)
+		}
+		if len(levels) == 0 {
+			return nil, fmt.Errorf("REASONING_MODELS: %s has no levels", name)
+		}
+		out[name] = levels
+	}
+	return out, nil
+}
+
+// EffortFor is the reasoning effort sent to model: the level it takes nearest to Reasoning, else "".
+func (c *Client) EffortFor(model string) string {
+	if c.Efforts == nil {
+		return ""
+	}
+	return NearestReasoning(c.Reasoning, c.Efforts(model))
 }
 
 // ErrUnavailable means neither endpoint answered.
@@ -187,7 +252,12 @@ func (c *Client) call(ctx context.Context, ep Endpoint, msgs []Message, tools []
 		body["max_tokens"] = c.MaxTokens
 	}
 	if effort := c.EffortFor(ep.Model); effort != "" {
-		body["chat_template_kwargs"] = map[string]any{"reasoning_effort": effort}
+		kwargs := map[string]any{"reasoning_effort": effort}
+		if effort == "off" {
+			// llama-server passes enable_thinking=true unless told, and Qwen4's template refuses that with off
+			kwargs["enable_thinking"] = false
+		}
+		body["chat_template_kwargs"] = kwargs
 	}
 	payload, _ := json.Marshal(body)
 	deadline := time.Now().Add(c.WakeDeadline)

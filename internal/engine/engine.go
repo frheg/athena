@@ -46,7 +46,7 @@ type Engine struct {
 	// Vision reports whether a model can see images (nil: none can). Images go to the models it names only.
 	Vision func(model string) bool
 	// ReasoningDefault is the reasoning effort of a conversation that has not picked one ("" = the chat template's
-	// own). It reaches only the models the client's Reasons names.
+	// own). It reaches only the models the client's Efforts lists levels for, as their nearest level.
 	ReasoningDefault string
 	Hub              *Hub
 	Log              *slog.Logger

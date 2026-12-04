@@ -16,7 +16,8 @@
 //	POSE_URL, POSE_TOKEN  the pose service, for the camera in live mode (optional; base URL without /v1)
 //	VISION_MODELS       models that can see images, comma-separated (* = all); others get a note instead
 //	REASONING_MODELS    models whose chat template takes a reasoning effort (chat_template_kwargs.reasoning_effort),
-//	                    comma-separated (* = all); a conversation can pick the effort for these
+//	                    comma-separated (* = all); a conversation can pick the effort for these. A model that takes
+//	                    other levels lists them, least to most: qwen4=off|low|high|xhigh (off is none on the scale)
 //	REASONING_DEFAULT   the effort of a conversation that has not picked one: none, minimal, low, medium, high, xhigh,
 //	                    max, or template for the chat template's own (default low)
 //	NOTIFY_URL, NOTIFY_TOKEN, NOTIFY_TO   the notify service for job results (optional; NOTIFY_TO default owner)
@@ -199,11 +200,16 @@ func run(log *slog.Logger) error {
 		e.Vision = func(model string) bool { return seeing["*"] || seeing[model] }
 	}
 	if v := strings.TrimSpace(env.Str("REASONING_MODELS", "")); v != "" {
-		reasoning := map[string]bool{}
-		for _, m := range strings.Split(v, ",") {
-			reasoning[strings.TrimSpace(m)] = true
+		levels, err := llm.ParseReasoningModels(v)
+		if err != nil {
+			return err
 		}
-		model.Reasons = func(m string) bool { return reasoning["*"] || reasoning[m] }
+		model.Efforts = func(m string) []string {
+			if l, ok := levels[m]; ok {
+				return l
+			}
+			return levels["*"]
+		}
 	}
 	switch d := env.Str("REASONING_DEFAULT", "low"); {
 	case d == "template":

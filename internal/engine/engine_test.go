@@ -452,7 +452,12 @@ func TestActiveModel(t *testing.T) {
 func TestReasoningPerConversation(t *testing.T) {
 	r := newRig(t, func([]llm.Message, []llm.Tool) map[string]any { return say("one") },
 		func([]llm.Message, []llm.Tool) map[string]any { return say("two") })
-	r.e.LLM.Reasons = func(m string) bool { return m == "fake" }
+	r.e.LLM.Efforts = func(m string) []string {
+		if m == "fake" {
+			return llm.ReasoningEfforts
+		}
+		return nil
+	}
 	r.e.ReasoningDefault = "low"
 	ctx := context.Background()
 	sid := r.session(t)

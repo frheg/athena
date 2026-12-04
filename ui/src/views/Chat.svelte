@@ -87,6 +87,9 @@
         case 'recalled':
           live.recalled = d
           break
+        case 'compacted':
+          reloadSoon()
+          break
         case 'tool_call':
         case 'tool_result':
         case 'approval':
@@ -272,11 +275,31 @@
     loadSessions()
   }
 
-  async function archive() {
-    if (!confirm(t('Archive this conversation? It leaves the list; the activity log keeps what happened.'))) return
-    await patch('/sessions/' + id, { archived: true })
+  async function remove() {
+    if (!confirm(t('Delete this conversation for good? Its messages are gone; the activity log keeps what happened.'))) return
+    try {
+      await del('/sessions/' + id)
+    } catch (e) {
+      toast(e.message)
+      return
+    }
     go('chat')
     loadSessions()
+  }
+
+  // the model summarizes the conversation; the summary stands in for its messages from then on (they stay on screen)
+  let compacting = $state(false)
+  async function compact() {
+    if (!confirm(t('Compact this conversation? The model summarizes it, and from then on it gets the summary instead of the messages. You still see them here.'))) return
+    const sid = id
+    compacting = true
+    try {
+      await post('/sessions/' + sid + '/compact')
+    } catch (e) {
+      toast(e.message)
+    }
+    compacting = false
+    if (id === sid) load(sid)
   }
 
   function keydown(e) {
@@ -323,6 +346,14 @@
     })
   })
 
+  // rows with a divider where the conversation was compacted: the messages before it reach the model only as a summary
+  let shown = $derived.by(() => {
+    if (!data?.session.summary) return rows
+    const mark = { id: 'compacted', role: 'compacted', content: data.session.summary }
+    const i = rows.findIndex((m) => m.id >= data.session.summary_before)
+    return i < 0 ? [...rows, mark] : [...rows.slice(0, i), mark, ...rows.slice(i)]
+  })
+
   let totals = $derived.by(() => {
     if (!data) return null
     let tokens = 0
@@ -336,6 +367,11 @@
   let currentModel = $derived(app.models.models.find((m) => m.id === (current || app.models.default)) || {})
   let currentLoaded = $derived(currentModel.loaded)
   let currentSees = $derived(app.models.switchable ? !!currentModel.vision : !!app.models.default_vision)
+  // the context the last model call used, of what the current model gets (0: the server does not say)
+  let contextLimit = $derived((app.models.switchable ? currentModel.context_length : app.models.default_context_length) || 0)
+  let contextUsed = $derived(data?.session.context_tokens || 0)
+  let contextPct = $derived(contextLimit ? Math.min(100, Math.round((contextUsed / contextLimit) * 100)) : 0)
+  const ktok = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n))
   // the levels the current model takes (its own names, least to most) and what auto becomes for it
   let reasoningLevels = $derived((app.models.switchable ? currentModel.reasoning_levels : app.models.default_reasoning_levels) || [])
   let reasoningAuto = $derived((app.models.switchable ? currentModel.reasoning_auto : app.models.default_reasoning_auto) || '')
@@ -385,6 +421,7 @@
     thinking: t('Thinking'),
     starting: t('Waiting for the model'),
     waiting: t('Waiting for your approval'),
+    compacting: t('Compacting the conversation: the model summarizes it'),
   }
   const suggestions = [t('What is the weather at home tomorrow?'), t('Which pods are not healthy?'), t('Remind me in an hour to stretch'), t('Find recent arXiv papers on retrieval')]
 </script>
@@ -404,13 +441,25 @@
             <span><b class="num">{num(totals.tokens)}</b> {t('tokens')}</span>
             <span><b class="num">{totals.tools}</b> {t('tool calls')}</span>
             {#if totals.denied}<span><b class="num">{totals.denied}</b> {t('denied')}</span>{/if}
+            {#if contextUsed}
+              <span class="ctx" title={contextLimit
+                ? t('Context: the last model call used {u} of the {l} tokens this model gets ({p}%). At {a}% the conversation is compacted.', { u: num(contextUsed), l: num(contextLimit), p: contextPct, a: app.models.auto_compact || '-' })
+                : t('Context: the last model call used {u} tokens. The model server does not say its limit.', { u: num(contextUsed) })}>
+                <b class="num">{ktok(contextUsed)}</b>{#if contextLimit}<span class="num"> / {ktok(contextLimit)}</span>
+                  <span class="ctx-bar"><span style:width={contextPct + '%'} class:warn={contextPct >= 75}></span></span>{/if}
+                {t('context')}
+              </span>
+            {/if}
             {#if data?.session.tainted}<span class="tag warn" title={t('This conversation has read text from outside (web pages, documents). Actions and messages now always ask you first, because that text could try to steer Athena.')}>{t('outside text')}</span>{/if}
           </div>
         {/if}
       </div>
       {#if data}
+        <button class="ghost icon-btn" onclick={compact} disabled={compacting || !!live || !data.messages.length}
+          title={compacting ? t('Compacting...') : t('Compact: the model summarizes the conversation, so it takes less context')}
+          aria-label={t('Compact')}><Icon name={compacting ? 'jobs' : 'collapse'} size={16} /></button>
         <button class="ghost icon-btn" onclick={rename} title={t('Rename')} aria-label={t('Rename')}><Icon name="edit" size={16} /></button>
-        <button class="ghost icon-btn" onclick={archive} title={t('Archive')} aria-label={t('Archive')}><Icon name="trash" size={16} /></button>
+        <button class="ghost icon-btn" onclick={remove} title={t('Delete')} aria-label={t('Delete')}><Icon name="trash" size={16} /></button>
       {/if}
     </header>
 
@@ -432,7 +481,13 @@
           {/if}
         </div>
       {/if}
-      {#each rows as m (m.id)}
+      {#each shown as m (m.id)}
+        {#if m.role === 'compacted'}
+          <details class="compacted">
+            <summary class="mono-sm">{t('Compacted: the model gets this summary instead of the messages above')}</summary>
+            <div class="bubble"><Answer text={m.content} /></div>
+          </details>
+        {:else}
         <div class="msg {m.role}">
           {#if m.role === 'user'}
             {#if m.files?.length}<Attachments files={m.files} />{/if}
@@ -457,6 +512,7 @@
             {/if}
           {/if}
         </div>
+        {/if}
       {/each}
       {#if data?.approvals.length}
         <div class="waiting">

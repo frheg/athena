@@ -43,14 +43,19 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 // Session is a conversation.
 type Session struct {
-	ID        string    `json:"id"`
-	Owner     string    `json:"-"`
-	Principal string    `json:"principal"`
-	Title     string    `json:"title"`
-	Tainted   bool      `json:"tainted"`
-	Reasoning string    `json:"reasoning"` // the reasoning effort picked for it, "" = the default
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string `json:"id"`
+	Owner     string `json:"-"`
+	Principal string `json:"principal"`
+	Title     string `json:"title"`
+	Tainted   bool   `json:"tainted"`
+	Reasoning string `json:"reasoning"` // the reasoning effort picked for it, "" = the default
+	// Compaction: Summary stands in for the messages before the message id SummaryBefore. Only Session sets these
+	// and ContextTokens, the context the last model call used; the list leaves them out.
+	Summary       string    `json:"summary,omitempty"`
+	SummaryBefore int64     `json:"summary_before,omitempty"`
+	ContextTokens int       `json:"context_tokens,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Message is one message in the model's format.
@@ -203,9 +208,32 @@ func (s *Store) CreateSession(ctx context.Context, id, owner, principal, title s
 // Session returns one conversation of owner.
 func (s *Store) Session(ctx context.Context, owner, id string) (Session, error) {
 	var x Session
-	err := s.DB.QueryRow(ctx, `SELECT id, owner, principal, title, tainted, reasoning, created_at, updated_at FROM sessions
-		WHERE id = $1 AND owner = $2 AND NOT archived`, id, owner).Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.Reasoning, &x.CreatedAt, &x.UpdatedAt)
+	err := s.DB.QueryRow(ctx, `SELECT id, owner, principal, title, tainted, reasoning, summary, summary_before, context_tokens,
+		created_at, updated_at FROM sessions WHERE id = $1 AND owner = $2 AND NOT archived`, id, owner).
+		Scan(&x.ID, &x.Owner, &x.Principal, &x.Title, &x.Tainted, &x.Reasoning, &x.Summary, &x.SummaryBefore, &x.ContextTokens, &x.CreatedAt, &x.UpdatedAt)
 	return x, notFound(err)
+}
+
+// DeleteSession deletes a conversation for good, with its turns, messages, tool calls and approvals. The audit log
+// keeps what happened in it.
+func (s *Store) DeleteSession(ctx context.Context, owner, id string) error {
+	tag, err := s.DB.Exec(ctx, `DELETE FROM sessions WHERE id = $1 AND owner = $2`, id, owner)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetContextTokens records how much context a conversation used at its last model call.
+func (s *Store) SetContextTokens(ctx context.Context, id string, tokens int) error {
+	_, err := s.DB.Exec(ctx, `UPDATE sessions SET context_tokens = $2 WHERE id = $1`, id, tokens)
+	return err
+}
+
+// SetSummary compacts a conversation: summary stands in for its messages before the message id before.
+func (s *Store) SetSummary(ctx context.Context, id, summary string, before int64, tokens int) error {
+	_, err := s.DB.Exec(ctx, `UPDATE sessions SET summary = $2, summary_before = $3, context_tokens = $4 WHERE id = $1`, id, summary, before, tokens)
+	return err
 }
 
 // Sessions lists conversations, newest first, optionally matching a search in the title or messages.
@@ -274,11 +302,17 @@ func (s *Store) AddMessage(ctx context.Context, sessionID string, turnID *string
 
 // Messages returns a conversation's messages in order (the newest `limit`, 0 = all).
 func (s *Store) Messages(ctx context.Context, sessionID string, limit int) ([]Message, error) {
-	q := `SELECT id, turn_id, role, content, tool_calls, COALESCE(tool_call_id,''), COALESCE(name,''), files, voice, seen, created_at FROM messages WHERE session_id = $1 ORDER BY id`
-	args := []any{sessionID}
+	return s.MessagesBetween(ctx, sessionID, 0, 0, limit)
+}
+
+// MessagesBetween is Messages limited to the ids from from up to before (0: no bound).
+func (s *Store) MessagesBetween(ctx context.Context, sessionID string, from, before int64, limit int) ([]Message, error) {
+	q := `SELECT id, turn_id, role, content, tool_calls, COALESCE(tool_call_id,''), COALESCE(name,''), files, voice, seen, created_at FROM messages
+		WHERE session_id = $1 AND id >= $2::bigint AND ($3::bigint = 0 OR id < $3::bigint) ORDER BY id`
+	args := []any{sessionID, from, before}
 	if limit > 0 {
 		q = `SELECT * FROM (SELECT id, turn_id, role, content, tool_calls, COALESCE(tool_call_id,''), COALESCE(name,''), files, voice, seen, created_at FROM messages
-			WHERE session_id = $1 ORDER BY id DESC LIMIT $2) x ORDER BY id`
+			WHERE session_id = $1 AND id >= $2::bigint AND ($3::bigint = 0 OR id < $3::bigint) ORDER BY id DESC LIMIT $4) x ORDER BY id`
 		args = append(args, limit)
 	}
 	rows, err := s.DB.Query(ctx, q, args...)

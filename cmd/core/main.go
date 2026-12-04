@@ -26,7 +26,11 @@
 //	API_TOKEN           when set, every /api request needs "Authorization: Bearer <token>" (the gate adds it)
 //	ASSISTANT_NAME      default Athena
 //	TIME_ZONE           IANA zone for dates and job schedules, default the container's (TZ) or UTC
-//	HISTORY_MESSAGES    messages of history sent to the model, default 40
+//	HISTORY_MESSAGES    at most this many messages of history go to the model (default 0: all since the last compaction)
+//	CONTEXT_LIMITS      model=tokens pairs: the context each model gets, for servers whose model list does not say it
+//	                    (context_length, max_model_len or meta.*.context_length); * = any other model
+//	AUTO_COMPACT        compact a conversation when its last model call used this percent of the context (default 90,
+//	                    0 = only by hand)
 //	LISTEN              default :8080
 package main
 
@@ -166,7 +170,11 @@ func run(log *slog.Logger) error {
 	go box.Run(ctx, time.Minute)
 
 	e := &engine.Engine{Store: st, LLM: model, Tools: box, Policy: pol.cur.Load, Hub: engine.NewHub(30 * time.Minute), Log: log,
-		Zone: zone, Name: env.Str("ASSISTANT_NAME", "Athena"), History: env.Int("HISTORY_MESSAGES", 40)}
+		Zone: zone, Name: env.Str("ASSISTANT_NAME", "Athena"), History: env.Int("HISTORY_MESSAGES", 0),
+		AutoCompact: env.Int("AUTO_COMPACT", 90)}
+	if e.AutoCompact < 0 || e.AutoCompact > 100 {
+		return fmt.Errorf("AUTO_COMPACT: %d is not a percent", e.AutoCompact)
+	}
 	if env.Bool("MODEL_SWITCH", true) {
 		// Only the listed endpoints are offered for switching. The default leaves the fallback out: on a host where it
 		// runs in system RAM next to a partly offloaded primary, using both at once starves the primary of memory.
@@ -180,6 +188,28 @@ func run(log *slog.Logger) error {
 		if len(cat.Endpoints) > 0 {
 			e.Models = cat
 		}
+	}
+	// the context each model gets: CONTEXT_LIMITS first, then what the server's model list says
+	limits := map[string]int{}
+	for m, v := range env.Pairs("CONTEXT_LIMITS") {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("CONTEXT_LIMITS: %s=%s is not a number of tokens", m, v)
+		}
+		limits[m] = n
+	}
+	sizes := e.Models
+	if sizes == nil {
+		sizes = &llm.Catalog{HTTP: &http.Client{Timeout: 10 * time.Second}, Endpoints: []llm.NamedEndpoint{{Name: "primary", Endpoint: model.Primary}}}
+	}
+	e.ContextLimit = func(ctx context.Context, m string) int {
+		if n, ok := limits[m]; ok {
+			return n
+		}
+		if n := sizes.ContextLength(ctx, m); n > 0 {
+			return n
+		}
+		return limits["*"]
 	}
 	var mem *memory.Client
 	if u := env.Str("MEMORY_URL", ""); u != "" {

@@ -99,6 +99,8 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("POST /api/sessions", a.createSession)
 	m.HandleFunc("GET /api/sessions/{id}", a.getSession)
 	m.HandleFunc("PATCH /api/sessions/{id}", a.patchSession)
+	m.HandleFunc("DELETE /api/sessions/{id}", a.deleteSession)
+	m.HandleFunc("POST /api/sessions/{id}/compact", a.compactSession)
 	m.HandleFunc("POST /api/sessions/{id}/messages", a.postMessage)
 	m.HandleFunc("GET /api/turns/{id}", a.getTurn)
 	m.HandleFunc("GET /api/turns/{id}/events", a.turnEvents)
@@ -266,6 +268,31 @@ func (a *API) patchSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// deleteSession deletes a conversation for good (archiving, PATCH archived, only hides it).
+func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
+	if err := a.E.Delete(r.Context(), a.owner(r), r.PathValue("id")); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// compactSession summarizes a conversation by hand and returns it as it is then. It waits for the model, so it goes
+// on when the browser leaves (a phone locks): the next load shows the result.
+func (a *API) compactSession(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
+	defer cancel()
+	s, err := a.E.Compact(ctx, a.owner(r), r.PathValue("id"))
+	if errors.Is(err, engine.ErrNothingToCompact) {
+		err = bad("%v", err)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"session": s})
 }
 
 func (a *API) postMessage(w http.ResponseWriter, r *http.Request) {
@@ -707,11 +734,18 @@ func (a *API) models(w http.ResponseWriter, r *http.Request) {
 	}
 	// the scale a conversation picks on, and what it gets when it picks none ("" = the chat template's own); each
 	// model also says which levels it takes and what auto becomes for it
-	effort := map[string]any{"reasoning_levels": llm.ReasoningEfforts, "reasoning_default": a.E.ReasoningDefault}
+	ctxLen := func(m string) int {
+		if a.E.ContextLimit == nil {
+			return 0
+		}
+		return a.E.ContextLimit(r.Context(), m)
+	}
+	effort := map[string]any{"reasoning_levels": llm.ReasoningEfforts, "reasoning_default": a.E.ReasoningDefault, "auto_compact": a.E.AutoCompact}
 	if a.E.Models == nil {
 		out := map[string]any{"models": []any{}, "default": def, "active": active, "switchable": false,
 			"default_vision": a.E.Vision != nil && a.E.Vision(def), "default_reasoning": len(levels(def)) > 0,
-			"default_reasoning_levels": levels(def), "default_reasoning_auto": llm.NearestReasoning(a.E.ReasoningDefault, levels(def))}
+			"default_reasoning_levels": levels(def), "default_reasoning_auto": llm.NearestReasoning(a.E.ReasoningDefault, levels(def)),
+			"default_context_length": ctxLen(def)}
 		maps.Copy(out, effort)
 		writeJSON(w, 200, out)
 		return
@@ -722,6 +756,7 @@ func (a *API) models(w http.ResponseWriter, r *http.Request) {
 		list[i].ReasoningLevels = levels(list[i].ID)
 		list[i].Reasoning = len(list[i].ReasoningLevels) > 0
 		list[i].ReasoningAuto = llm.NearestReasoning(a.E.ReasoningDefault, list[i].ReasoningLevels)
+		list[i].ContextLength = ctxLen(list[i].ID)
 	}
 	out := map[string]any{"models": list, "default": def, "active": active, "switchable": true, "errors": errs}
 	maps.Copy(out, effort)

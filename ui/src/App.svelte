@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte'
-  import { app, layout, go, startOwnerStream, refreshSessions, toggleSidebar } from './lib/state.svelte.js'
+  import { app, layout, go, startOwnerStream, refreshSessions, toggleSidebar, toast } from './lib/state.svelte.js'
+  import { del } from './lib/api.js'
   import { t } from './lib/i18n.js'
   import { num, when } from './lib/format.js'
   import Icon from './lib/Icon.svelte'
@@ -33,6 +34,19 @@
   function newChat() {
     go('chat')
     layout.drawer = false
+  }
+
+  async function removeSession(s) {
+    const name = s.title || t('New conversation')
+    if (!confirm(t('Delete "{c}" for good? Its messages are gone; the activity log keeps what happened.', { c: name }))) return
+    try {
+      await del('/sessions/' + s.id)
+    } catch (e) {
+      toast(e.message)
+      return
+    }
+    if (app.route.view === 'chat' && app.route.id === s.id) go('chat')
+    refreshSessions()
   }
 
   let serversUp = $derived(app.status ? app.status.servers.filter((s) => s.up).length : 0)
@@ -78,6 +92,8 @@
                 {#if s.tainted}<span class="tag warn" title={t('Has read outside text')}>{t('ext')}</span>{/if}
               </span>
             </a>
+            <button class="ghost icon-btn s-del" onclick={() => removeSession(s)} title={t('Delete')}
+              aria-label={t('Delete {c}', { c: s.title || t('New conversation') })}><Icon name="trash" size={14} /></button>
           </li>
         {:else}
           <li class="empty-note">{app.sessionQuery ? t('No match.') : t('No conversations yet.')}</li>

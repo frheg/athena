@@ -60,6 +60,8 @@ services:
       VISION_MODELS: ${VISION_MODELS}
       REASONING_MODELS: ${REASONING_MODELS}
       REASONING_DEFAULT: ${REASONING_DEFAULT}
+      CONTEXT_LIMITS: "*=${MODEL_CONTEXT}" # llama-server does not list its context size
+      AUTO_COMPACT: ${AUTO_COMPACT:-90}
       TTS_URL: http://speech:8080/v1
       TTS_TOKEN: ${TOKEN_SPEECH}
       POSE_URL: http://pose:8080

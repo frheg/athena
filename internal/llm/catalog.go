@@ -24,6 +24,9 @@ type Model struct {
 	// the levels it takes, least to most, and the one a conversation that picked none gets
 	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
 	ReasoningAuto   string   `json:"reasoning_auto,omitempty"`
+	// the context one request gets, in tokens, when the server says (0: unknown). Servers name it differently:
+	// context_length (OpenRouter and others), max_model_len (vLLM), meta.<server>.context_length (llama-swap metadata)
+	ContextLength int `json:"context_length,omitempty"`
 }
 
 // NamedEndpoint is an endpoint the catalog asks for its models.
@@ -72,6 +75,9 @@ func (c *Catalog) fetch(ctx context.Context, ne NamedEndpoint) ([]Model, error) 
 			Status      *struct {
 				Value string `json:"value"`
 			} `json:"status"`
+			ContextLength int                        `json:"context_length"`
+			MaxModelLen   int                        `json:"max_model_len"`
+			Meta          map[string]json.RawMessage `json:"meta"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&out); err != nil {
@@ -79,7 +85,15 @@ func (c *Catalog) fetch(ctx context.Context, ne NamedEndpoint) ([]Model, error) 
 	}
 	models := []Model{}
 	for _, d := range out.Data {
-		m := Model{ID: d.ID, Endpoint: ne.Name, Description: d.Description}
+		m := Model{ID: d.ID, Endpoint: ne.Name, Description: d.Description, ContextLength: max(d.ContextLength, d.MaxModelLen)}
+		for _, raw := range d.Meta {
+			var sub struct {
+				ContextLength int `json:"context_length"`
+			}
+			if json.Unmarshal(raw, &sub) == nil && sub.ContextLength > 0 && m.ContextLength == 0 {
+				m.ContextLength = sub.ContextLength
+			}
+		}
 		if d.Status != nil {
 			m.Loaded = d.Status.Value == "ready" || d.Status.Value == "loaded"
 		}
@@ -152,6 +166,17 @@ func (c *Catalog) Models(ctx context.Context) ([]Model, map[string]string) {
 		errs[k] = v
 	}
 	return out, errs
+}
+
+// ContextLength is the context the server says model id gets, 0 when it does not say.
+func (c *Catalog) ContextLength(ctx context.Context, id string) int {
+	models, _ := c.Models(ctx)
+	for _, m := range models {
+		if m.ID == id {
+			return m.ContextLength
+		}
+	}
+	return 0
 }
 
 // Resolve returns the endpoint that serves model id, with the model set.

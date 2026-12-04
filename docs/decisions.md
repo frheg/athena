@@ -47,7 +47,8 @@ what seemed right, and any of them can be changed. Newest last.
 22. **default** Turn events stay in memory for 30 minutes after a turn ends (at most 2000 per turn). After a
     restart, a finished turn's stream closes at once from the database.
 23. **default** The conversation title is the first message, cut at 60 characters; it can be renamed.
-24. **default** History sent to the model: the last 40 messages (`HISTORY_MESSAGES`).
+24. **default** History sent to the model: the last 40 messages (`HISTORY_MESSAGES`). Since 72: everything since the
+    last compaction.
 25. **default** Tool names are `<server>__<tool>`, with the server name from `TOOL_SERVERS`.
 26. **default** The user a call is made for travels to tool servers in the header `X-Athena-Subject`. Servers with
     per-user data (memory, notes) use it, and trust it only from a caller that has a token.
@@ -227,3 +228,20 @@ what seemed right, and any of them can be changed. Newest last.
     from the first generated token to the last. A turn sums its calls (`gen_tokens`, `gen_ms`); thinking tokens
     count, since the model generates them too. The duration next to it stays the whole turn. Turns from before
     show no tok/s.
+72. **Context meter and compaction, as in Claude** (asked for). The chat header shows how much context the last model
+    call used (its prompt and answer tokens) of what the current model gets, with a bar. The limit comes from the
+    server's model list (`context_length`, vLLM's `max_model_len`, or `meta.<server>.context_length`, which
+    llama-swap fills from a model's metadata), or `CONTEXT_LIMITS` for servers that do not say. Compacting makes
+    the model write a summary of the conversation (no tools, no thinking, at most a tenth of the context and 8k
+    tokens); from then on the summary is in the system prompt, marked as data where it came from tools, and stands
+    in for the messages before it. The messages stay in the database and on screen, under a divider that opens the
+    summary. It happens by hand (the header's button, `POST /api/sessions/{id}/compact`) or by itself before a
+    model call once the last call used `AUTO_COMPACT` percent of the limit (default 90): then everything before
+    the turn's own message is summarized and the turn goes on. A server that refuses a prompt as too long gets
+    the same, once per turn. With compaction there is no need to cut the history at 40 messages (24), and a
+    history that only grows at its end also keeps the prompt cache warm (55), where a sliding window rewrote it
+    every turn.
+73. **Conversations can be deleted** (asked for). The bin on a conversation in the sidebar (on hover; always shown
+    on touch screens) and in the chat header deletes it for good: its messages, turns, tool calls and approvals. A
+    turn that runs in it is cancelled first. The audit log keeps what happened, as for archiving, which the header
+    offered before and which only hid a conversation. Files attached in it stay (54).

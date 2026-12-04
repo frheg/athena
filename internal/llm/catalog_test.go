@@ -38,3 +38,19 @@ func TestCatalog(t *testing.T) {
 		t.Fatalf("%+v %+v", cl, base)
 	}
 }
+
+func TestCatalogContextLength(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"swap","meta":{"llamaswap":{"context_length":524288,"type":"model"}}},
+			{"id":"vllm","max_model_len":32768},{"id":"router","context_length":200000},
+			{"id":"plain","meta":{"n_ctx_train":1048576}}]}`))
+	}))
+	defer srv.Close()
+	c := &Catalog{Endpoints: []NamedEndpoint{{Name: "primary", Endpoint: Endpoint{URL: srv.URL}}}}
+	ctx := context.Background()
+	for id, want := range map[string]int{"swap": 524288, "vllm": 32768, "router": 200000, "plain": 0, "missing": 0} {
+		if got := c.ContextLength(ctx, id); got != want {
+			t.Errorf("%s: %d, want %d", id, got, want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -627,5 +628,84 @@ func TestLiveMessage(t *testing.T) {
 	msgs, _ := r.e.Store.Messages(ctx, sid, 0)
 	if !msgs[0].Voice || msgs[0].Seen != "right hand: thumbs up" {
 		t.Fatal("voice and seen are stored with the message", msgs[0])
+	}
+}
+
+func TestCompactionAndDelete(t *testing.T) {
+	r := newRig(t,
+		func([]llm.Message, []llm.Tool) map[string]any { return say("one") },
+		func(msgs []llm.Message, tools []llm.Tool) map[string]any { // near the limit: the summary comes first
+			if len(tools) != 0 || msgs[len(msgs)-1].Content != compactPrompt {
+				t.Errorf("not a compaction call: %d tools, last %q", len(tools), msgs[len(msgs)-1].Content)
+			}
+			return say("SUMMARY-1: the user said hi")
+		},
+		func(msgs []llm.Message, _ []llm.Tool) map[string]any {
+			if !strings.Contains(msgs[0].Content, "SUMMARY-1") || len(msgs) != 2 || !strings.Contains(msgs[1].Content, "again") {
+				t.Errorf("after compaction the model should get the summary and the new message only: %+v", msgs)
+			}
+			return say("two")
+		},
+		func([]llm.Message, []llm.Tool) map[string]any { return say("SUMMARY-2") }, // by hand
+		func(msgs []llm.Message, _ []llm.Tool) map[string]any {
+			if !strings.Contains(msgs[0].Content, "SUMMARY-2") || strings.Contains(msgs[0].Content, "SUMMARY-1") || len(msgs) != 2 {
+				t.Errorf("after compacting by hand: %+v", msgs)
+			}
+			return say("three")
+		})
+	// the fake model's calls use 15 tokens: 90% of 16 is 14.4, so the second turn compacts first
+	r.e.ContextLimit = func(context.Context, string) int { return 16 }
+	r.e.AutoCompact = 90
+	ctx := context.Background()
+	sid := r.session(t)
+	turn, _ := r.e.Start(ctx, r.owner, sid, "user", "hi")
+	r.wait(t, turn, "done")
+	if s, _ := r.e.Store.Session(ctx, r.owner, sid); s.ContextTokens != 15 {
+		t.Fatalf("context tokens %d, want 15", s.ContextTokens)
+	}
+	turn, _ = r.e.Start(ctx, r.owner, sid, "user", "again")
+	r.wait(t, turn, "done")
+	if !strings.Contains(string(r.model.raw[1]), `"max_tokens":1024`) {
+		t.Errorf("the summary was not limited: %s", r.model.raw[1])
+	}
+
+	r.e.AutoCompact = 0
+	s, err := r.e.Compact(ctx, r.owner, sid)
+	if err != nil || s.Summary != "SUMMARY-2" {
+		t.Fatalf("compact: %+v %v", s, err)
+	}
+	if _, err := r.e.Compact(ctx, r.owner, sid); !errors.Is(err, ErrNothingToCompact) {
+		t.Errorf("compacting twice: %v", err)
+	}
+	turn, _ = r.e.Start(ctx, r.owner, sid, "user", "third")
+	r.wait(t, turn, "done")
+	msgs, _ := r.e.Store.Messages(ctx, sid, 0)
+	if len(msgs) != 6 {
+		t.Errorf("compaction must keep the messages for the user: %d", len(msgs))
+	}
+
+	if err := r.e.Delete(ctx, "someone-else", sid); err != store.ErrNotFound {
+		t.Errorf("another owner deleted it: %v", err)
+	}
+	if err := r.e.Delete(ctx, r.owner, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.e.Store.Session(ctx, r.owner, sid); err != store.ErrNotFound {
+		t.Errorf("deleted conversation still there: %v", err)
+	}
+	if msgs, _ := r.e.Store.Messages(ctx, sid, 0); len(msgs) != 0 {
+		t.Errorf("its messages are still there: %d", len(msgs))
+	}
+}
+
+func TestContextFull(t *testing.T) {
+	for msg, want := range map[string]bool{
+		`HTTP 400: {"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}`: true,
+		`HTTP 400: {"error":{"code":"context_length_exceeded"}}`: true,
+		`HTTP 500: boom`: false,
+	} {
+		if got := contextFull(errors.New(msg)); got != want {
+			t.Errorf("%s: %v", msg, got)
+		}
 	}
 }

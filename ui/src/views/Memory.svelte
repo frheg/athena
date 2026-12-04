@@ -2,14 +2,15 @@
   import { untrack } from 'svelte'
   import { get, post, patch, del } from '../lib/api.js'
   import { t } from '../lib/i18n.js'
-  import { toast } from '../lib/state.svelte.js'
+  import { toast, handoff } from '../lib/state.svelte.js'
   import { when, relative } from '../lib/format.js'
   import Icon from '../lib/Icon.svelte'
   import Kpi from '../lib/Kpi.svelte'
 
   let all = $state([]) // every item, for the numbers
   let kinds = $state(['fact', 'preference', 'person', 'place', 'event', 'other'])
-  let q = $state('')
+  let q = $state(handoff.memoryQuery) // /memory <search> in the chat opens the page with it
+  handoff.memoryQuery = ''
   let kind = $state('')
   let error = $state('')
   let draft = $state({ text: '', kind: 'fact' })

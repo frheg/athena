@@ -489,3 +489,16 @@ a.file-chip:hover { border-color: var(--line-2); background: var(--sunken); }
 .live-mic { font-family: var(--mono); font-size: 0.72rem; max-width: 180px; padding: 0.25rem 1.6rem 0.25rem 0.6rem; border-radius: 999px; background-color: var(--sunken); border-color: transparent; text-overflow: ellipsis; }
 .live-other { color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 760px) { .live-mic { max-width: 120px; } }
+
+/* slash commands: the list under the box while a name is typed, what a command shows in the chat, the Settings form */
+.cmd-menu { list-style: none; margin: 0 0 0.4rem; padding: 0.25rem; max-height: 260px; overflow-y: auto; border-bottom: 1px solid var(--line); }
+.cmd-menu button { display: flex; align-items: baseline; gap: 0.75rem; width: 100%; text-align: left; padding: 0.4rem 0.55rem; border: none;
+  background: transparent; border-radius: var(--radius-s); box-shadow: none; }
+.cmd-menu button.active, .cmd-menu button:hover { background: var(--sunken); }
+.cmd-name { font-family: var(--mono); font-size: 0.85rem; white-space: nowrap; color: var(--ink); }
+.cmd-name .muted { margin-left: 0.4em; }
+.cmd-desc { flex: 1; min-width: 0; font-size: 0.85rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-note { width: 100%; max-width: 760px; margin: 0 auto; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); }
+.cmd-note-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); margin-bottom: 0.3rem; }
+.cmd-form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+@media (max-width: 760px) { .cmd-desc { white-space: normal; } .cmd-menu button { flex-direction: column; gap: 0.1rem; } }

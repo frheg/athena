@@ -224,6 +224,12 @@ func (s *Store) DeleteSession(ctx context.Context, owner, id string) error {
 	return err
 }
 
+// DeleteMessagesAfter deletes a conversation's messages after the message id after (to answer it again).
+func (s *Store) DeleteMessagesAfter(ctx context.Context, sessionID string, after int64) error {
+	_, err := s.DB.Exec(ctx, `DELETE FROM messages WHERE session_id = $1 AND id > $2::bigint`, sessionID, after)
+	return err
+}
+
 // SetContextTokens records how much context a conversation used at its last model call.
 func (s *Store) SetContextTokens(ctx context.Context, id string, tokens int) error {
 	_, err := s.DB.Exec(ctx, `UPDATE sessions SET context_tokens = $2 WHERE id = $1`, id, tokens)

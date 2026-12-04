@@ -670,11 +670,11 @@ func TestCompactionAndDelete(t *testing.T) {
 	}
 
 	r.e.AutoCompact = 0
-	s, err := r.e.Compact(ctx, r.owner, sid)
+	s, err := r.e.Compact(ctx, r.owner, sid, "")
 	if err != nil || s.Summary != "SUMMARY-2" {
 		t.Fatalf("compact: %+v %v", s, err)
 	}
-	if _, err := r.e.Compact(ctx, r.owner, sid); !errors.Is(err, ErrNothingToCompact) {
+	if _, err := r.e.Compact(ctx, r.owner, sid, ""); !errors.Is(err, ErrNothingToCompact) {
 		t.Errorf("compacting twice: %v", err)
 	}
 	turn, _ = r.e.Start(ctx, r.owner, sid, "user", "third")
@@ -707,5 +707,35 @@ func TestContextFull(t *testing.T) {
 		if got := contextFull(errors.New(msg)); got != want {
 			t.Errorf("%s: %v", msg, got)
 		}
+	}
+}
+
+func TestRetry(t *testing.T) {
+	r := newRig(t,
+		func([]llm.Message, []llm.Tool) map[string]any { return call("t__echo", `{"text":"x"}`) },
+		func([]llm.Message, []llm.Tool) map[string]any { return say("first") },
+		func(msgs []llm.Message, _ []llm.Tool) map[string]any {
+			for _, m := range msgs {
+				if m.Role == "tool" || m.Content == "first" {
+					t.Errorf("the old answer is still in the history: %+v", msgs)
+				}
+			}
+			return say("second")
+		})
+	ctx := context.Background()
+	sid := r.session(t)
+	if _, err := r.e.Retry(ctx, r.owner, sid, "user"); !errors.Is(err, ErrNothingToRetry) {
+		t.Fatalf("empty conversation: %v", err)
+	}
+	turn, _ := r.e.Start(ctx, r.owner, sid, "user", "hi")
+	r.wait(t, turn, "done")
+	turn, err := r.e.Retry(ctx, r.owner, sid, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(t, turn, "done")
+	msgs, _ := r.e.Store.Messages(ctx, sid, 0)
+	if len(msgs) != 2 || msgs[0].Content != "hi" || msgs[1].Content != "second" || *msgs[1].TurnID != turn {
+		t.Errorf("after retry: %+v", msgs)
 	}
 }

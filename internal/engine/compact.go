@@ -43,7 +43,7 @@ func summaryTokens(limit int) int {
 
 // compact summarizes a conversation's messages since its last compaction, up to the message id keepFrom (0: all of
 // them), with client's model. turnID is the turn it happens in ("" for one by hand).
-func (e *Engine) compact(ctx context.Context, owner, principal string, sess store.Session, turnID string, client *llm.Client, keepFrom int64, vision bool, trigger string) error {
+func (e *Engine) compact(ctx context.Context, owner, principal string, sess store.Session, turnID string, client *llm.Client, keepFrom int64, vision bool, trigger, focus string) error {
 	hist, _, err := e.history(ctx, owner, sess.ID, sess.SummaryBefore, keepFrom, vision)
 	if err != nil {
 		return err
@@ -66,7 +66,11 @@ func (e *Engine) compact(ctx context.Context, owner, principal string, sess stor
 	c.MaxTokens = summaryTokens(e.contextLimit(ctx, c.Primary.Model))
 	now := time.Now().In(e.Zone)
 	msgs := append([]llm.Message{{Role: "system", Content: e.systemPrompt(sess, now)}}, hist...)
-	msgs = append(msgs, llm.Message{Role: "user", Content: compactPrompt})
+	instruction := compactPrompt
+	if focus = strings.TrimSpace(focus); focus != "" {
+		instruction += "\n\nThe user asks the summary to keep in particular: " + focus
+	}
+	msgs = append(msgs, llm.Message{Role: "user", Content: instruction})
 	res, err := c.Chat(ctx, msgs, nil, llm.Events{})
 	if err != nil {
 		return err
@@ -86,7 +90,7 @@ func (e *Engine) compact(ctx context.Context, owner, principal string, sess stor
 		return err
 	}
 	e.audit(ctx, owner, principal, sess.ID, turnID, "session.compact", "", map[string]any{"trigger": trigger, "model": res.Model,
-		"context_before": sess.ContextTokens, "tokens_in": res.TokensIn, "summary_tokens": res.TokensOut})
+		"context_before": sess.ContextTokens, "tokens_in": res.TokensIn, "summary_tokens": res.TokensOut, "focus": focus})
 	return nil
 }
 
@@ -94,7 +98,7 @@ func (e *Engine) compact(ctx context.Context, owner, principal string, sess stor
 // and the turn goes on without it.
 func (e *Engine) compactInTurn(ctx context.Context, owner, principal string, sess store.Session, turnID string, client *llm.Client, keepFrom int64, vision bool, trigger string) bool {
 	e.Hub.Publish(turnID, "status", map[string]string{"status": "compacting"})
-	if err := e.compact(ctx, owner, principal, sess, turnID, client, keepFrom, vision, trigger); err != nil {
+	if err := e.compact(ctx, owner, principal, sess, turnID, client, keepFrom, vision, trigger, ""); err != nil {
 		if ctx.Err() == nil {
 			e.Log.Warn("compaction failed", "session", sess.ID, "trigger", trigger, "err", err)
 			e.Hub.Publish(turnID, "status", map[string]string{"status": "running", "detail": "compacting the conversation failed: going on without it"})
@@ -106,8 +110,9 @@ func (e *Engine) compactInTurn(ctx context.Context, owner, principal string, ses
 }
 
 // Compact summarizes a conversation's messages since its last compaction, by hand, and returns the conversation as
-// it is then. It waits for the model. While a turn runs or waits for approvals in the conversation, it is ErrBusy.
-func (e *Engine) Compact(ctx context.Context, owner, sessionID string) (store.Session, error) {
+// it is then. focus (optional) says what the summary should keep in particular. It waits for the model. While a
+// turn runs or waits for approvals in the conversation, it is ErrBusy.
+func (e *Engine) Compact(ctx context.Context, owner, sessionID, focus string) (store.Session, error) {
 	sess, err := e.Store.Session(ctx, owner, sessionID)
 	if err != nil {
 		return sess, err
@@ -118,7 +123,7 @@ func (e *Engine) Compact(ctx context.Context, owner, sessionID string) (store.Se
 	defer e.stopCompacting(sess.ID)
 	client := e.client(ctx, "").WithReasoning(cmp.Or(sess.Reasoning, e.ReasoningDefault))
 	vision := e.Vision != nil && e.Vision(client.Primary.Model)
-	if err := e.compact(ctx, owner, sess.Principal, sess, "", client, 0, vision, "manual"); err != nil {
+	if err := e.compact(ctx, owner, sess.Principal, sess, "", client, 0, vision, "manual", focus); err != nil {
 		return sess, err
 	}
 	return e.Store.Session(ctx, owner, sess.ID)
@@ -185,4 +190,45 @@ func (e *Engine) Delete(ctx context.Context, owner, sessionID string) error {
 	}
 	e.audit(ctx, owner, sess.Principal, sess.ID, "", "session.delete", "", map[string]any{"title": sess.Title, "turns": len(turns)})
 	return nil
+}
+
+// ErrNothingToRetry: no user message since the last compaction to answer again.
+var ErrNothingToRetry = errors.New("there is no message to answer again since the conversation was last compacted")
+
+// Retry answers the conversation's last user message again: what came after it (the answer, its tool calls and
+// their results) is deleted and a new turn starts. It returns the new turn's id.
+func (e *Engine) Retry(ctx context.Context, owner, sessionID, principal string) (string, error) {
+	sess, err := e.Store.Session(ctx, owner, sessionID)
+	if err != nil {
+		return "", err
+	}
+	msgs, err := e.Store.MessagesBetween(ctx, sess.ID, sess.SummaryBefore, 0, 0)
+	if err != nil {
+		return "", err
+	}
+	var last *store.Message
+	for i := len(msgs) - 1; i >= 0 && last == nil; i-- {
+		if msgs[i].Role == "user" {
+			last = &msgs[i]
+		}
+	}
+	if last == nil {
+		return "", ErrNothingToRetry
+	}
+	turnID, err := e.newTurn(ctx, owner, principal, sess)
+	if err != nil {
+		return "", err
+	}
+	if err := e.Store.DeleteMessagesAfter(ctx, sess.ID, last.ID); err != nil {
+		return "", err
+	}
+	dropped := 0
+	for _, m := range msgs {
+		if m.ID > last.ID {
+			dropped++
+		}
+	}
+	e.audit(ctx, owner, principal, sess.ID, turnID, "turn.retry", "", map[string]any{"message": last.ID, "dropped": dropped})
+	e.spawn(owner, sess.ID, turnID, principal)
+	return turnID, nil
 }

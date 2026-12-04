@@ -12,7 +12,11 @@ export const app = $state({
   models: { models: [], default: '', active: '', switchable: false }, // active '' = the default
   sessions: [], // the conversations in the sidebar, newest first
   sessionQuery: '', // the sidebar's search
+  commands: [], // the slash commands the user made (Settings)
 })
+
+// what a slash command hands to the page it opens: /memory's search, /job's prompt. The page takes it and clears it.
+export const handoff = $state({ memoryQuery: '', jobPrompt: '' })
 
 function stored(key, def) {
   try {
@@ -36,6 +40,14 @@ export const layout = $state({ sidebar: stored('athena.sidebar', '1') === '1', d
 export function toggleSidebar() {
   layout.sidebar = !layout.sidebar
   keep('athena.sidebar', layout.sidebar ? '1' : '0')
+}
+
+export async function refreshCommands() {
+  try {
+    app.commands = (await get('/commands')).commands
+  } catch {
+    // keep the last list
+  }
 }
 
 export async function refreshSessions() {
@@ -109,6 +121,7 @@ export function startOwnerStream() {
   refreshStats()
   refreshModels()
   refreshSessions()
+  refreshCommands()
   const iv = setInterval(refreshStats, 30000)
   const close = stream('/events', (type, data) => {
     refreshCounts()

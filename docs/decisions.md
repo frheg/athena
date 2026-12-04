@@ -245,3 +245,15 @@ what seemed right, and any of them can be changed. Newest last.
     on touch screens) and in the chat header deletes it for good: its messages, turns, tool calls and approvals. A
     turn that runs in it is cancelled first. The audit log keeps what happened, as for archiving, which the header
     offered before and which only hid a conversation. Files attached in it stay (54).
+74. **Slash commands, as in Claude Code** (asked for). A message that starts with `/name` and names a command runs it
+    instead of being sent; any other text that starts with a slash (a path) is sent as it is. Typing `/` opens a
+    list under the box that filters as you type: arrows move, Tab writes the command out for its text, Enter runs
+    one that needs none. Built in: help, new (clear), compact [what to keep], context, usage, retry, stop, rename,
+    export (Markdown), delete, model [name], reasoning (think) [level], remember, memory [search], remind, job
+    [prompt], live, speak, status. What a command shows (help, context, usage, status, model, reasoning) is a card
+    in the chat that is not part of the conversation and goes when another one opens. `/retry` deletes the last
+    answer with its tool calls and answers the last message again (`POST /api/sessions/{id}/retry`); `/compact`
+    takes what the summary should keep in particular; `/remember` stores the text as written, without the model;
+    `/remind` asks the model, which knows the time and has the reminder tool. The user's own commands are made in
+    Settings (`GET` and `PUT /api/commands`, kept per user in settings): `/name` sends the prompt with `$ARGS`
+    replaced by the text after the name, or that text at the end. A built-in name wins over the user's own.

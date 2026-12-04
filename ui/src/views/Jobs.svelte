@@ -1,7 +1,7 @@
 <script>
   import { get, post, del } from '../lib/api.js'
   import { t } from '../lib/i18n.js'
-  import { toast, refreshCounts, onOwnerEvent, go } from '../lib/state.svelte.js'
+  import { toast, refreshCounts, onOwnerEvent, go, handoff } from '../lib/state.svelte.js'
   import { when, full, relative } from '../lib/format.js'
   import Icon from '../lib/Icon.svelte'
   import Kpi from '../lib/Kpi.svelte'
@@ -13,6 +13,11 @@
   let form = $state(null)
 
   const blank = { name: '', schedule: '0 7 * * 1-5', prompt: '', enabled: true, notify: true }
+  // /job in the chat opens a new job with its prompt filled in
+  if (handoff.jobPrompt) {
+    form = { ...blank, prompt: handoff.jobPrompt }
+    handoff.jobPrompt = ''
+  }
 
   async function load() {
     try {

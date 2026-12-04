@@ -3,7 +3,8 @@
   import { get, post, patch, put, del, stream, upload } from '../lib/api.js'
   import { t } from '../lib/i18n.js'
   import { num, dur, bytes } from '../lib/format.js'
-  import { app, go, toast, onOwnerEvent, refreshStats, refreshModels, refreshSessions, layout } from '../lib/state.svelte.js'
+  import { app, go, toast, onOwnerEvent, refreshStats, refreshModels, refreshSessions, layout, handoff } from '../lib/state.svelte.js'
+  import { builtins, parse, find, suggest, expand, markdown } from '../lib/commands.js'
   import Icon from '../lib/Icon.svelte'
   import Kpi from '../lib/Kpi.svelte'
   import Answer from './parts/Answer.svelte'
@@ -163,7 +164,9 @@
   let uploading = $derived(pending.some((p) => !p.file && !p.error))
   let ready = $derived(pending.filter((p) => p.file).map((p) => p.file.id))
 
-  async function send(text = input.trim()) {
+  // raw: send the text as it is, even when it starts with a slash (a command's own prompt)
+  async function send(text = input.trim(), raw = false) {
+    if (!raw && text.startsWith('/') && (await command(text))) return
     if ((!text && !ready.length) || sending || uploading) return
     sending = true
     const files = ready
@@ -270,9 +273,252 @@
   async function rename() {
     const title = prompt(t('Name of the conversation'), data.session.title)
     if (title === null) return
-    await patch('/sessions/' + id, { title })
+    await setTitle(title)
+  }
+
+  async function setTitle(title) {
+    try {
+      await patch('/sessions/' + id, { title })
+    } catch (e) {
+      toast(e.message)
+      return
+    }
     load(id)
     loadSessions()
+  }
+
+  // ---------- slash commands ----------
+
+  // notes: what a command shows in the chat. They are not part of the conversation and go when it changes.
+  let notes = $state([])
+  function note(title, body) {
+    notes = [...notes, { id: Date.now() + Math.random(), title, body }]
+    scrollDown()
+  }
+
+  // command runs a slash command and reports whether text was one; text that is not stays a message
+  async function command(text) {
+    const p = parse(text)
+    const c = p && find(p.name, app.commands)
+    if (!c) return false
+    input = ''
+    const a = p.args
+    if (c.chat && !id) {
+      toast(t('Open a conversation first: /{n} works on one.', { n: c.name }))
+      return true
+    }
+    if (!c.builtin) {
+      await send(expand(c.prompt, a), true)
+      return true
+    }
+    switch (c.name) {
+      case 'help':
+        note('/help', helpText())
+        break
+      case 'new':
+        go('chat')
+        break
+      case 'compact':
+        compact(a, false)
+        break
+      case 'context':
+        note('/context', contextText())
+        break
+      case 'usage':
+        note('/usage', usageText())
+        break
+      case 'retry':
+        await retry()
+        break
+      case 'stop':
+        if (live) cancel()
+        else toast(t('Nothing is running.'))
+        break
+      case 'rename':
+        if (a) await setTitle(a)
+        else rename()
+        break
+      case 'export':
+        exportChat()
+        break
+      case 'delete':
+        remove()
+        break
+      case 'model':
+        await modelCommand(a)
+        break
+      case 'reasoning':
+        reasoningCommand(a)
+        break
+      case 'remember':
+        await remember(a)
+        break
+      case 'memory':
+        handoff.memoryQuery = a
+        go('memory')
+        break
+      case 'remind':
+        if (a) await send(t('Set a reminder for me: {a}. Use the reminder tool, and tell me the exact date and time you set.', { a }), true)
+        else toast(t('Write when and what: /remind tomorrow 9 call the dentist'))
+        break
+      case 'job':
+        handoff.jobPrompt = a
+        go('jobs')
+        break
+      case 'live':
+        goLive()
+        break
+      case 'speak':
+        toggleAuto()
+        toast(player.auto ? t('Reading new answers aloud.') : t('Stopped reading answers aloud.'))
+        break
+      case 'status':
+        await statusNote()
+        break
+    }
+    return true
+  }
+
+  const cell = (s) => String(s ?? '').replaceAll('|', '\\|').replaceAll('\n', ' ')
+
+  function helpText() {
+    const row = (c) => `| \`/${c.name}${c.args ? ' ' + c.args : ''}\`${(c.aliases || []).map((x) => ' `/' + x + '`').join('')} | ${cell(c.desc)} |`
+    let s = `| ${t('Command')} | ${t('Does')} |\n|---|---|\n` + builtins.map(row).join('\n')
+    const own = app.commands.filter((c) => !builtins.some((b) => b.name === c.name))
+    if (own.length) s += `\n\n**${t('Yours')}** (${t('Settings')})\n\n| ${t('Command')} | ${t('Sends')} |\n|---|---|\n` + own.map((c) => row(find(c.name, app.commands))).join('\n')
+    return s + '\n\n' + t('Tab or Enter picks a command from the list as you type. Text that is no command is sent as a message.')
+  }
+
+  function contextText() {
+    const lines = []
+    if (!contextUsed) lines.push(t('Not measured yet: the next answer measures it.'))
+    else if (contextLimit) lines.push(t('**Used:** {u} of {l} tokens ({p}%), at the last model call.', { u: num(contextUsed), l: num(contextLimit), p: contextPct }))
+    else lines.push(t('**Used:** {u} tokens at the last model call. The model server does not say its limit.', { u: num(contextUsed) }))
+    if (contextLimit && app.models.auto_compact) lines.push(t('**Compacts by itself** at {a}%, about {n} tokens.', { a: app.models.auto_compact, n: num(Math.round((contextLimit * app.models.auto_compact) / 100)) }))
+    else lines.push(t('**Compacts by itself:** no (/compact does it by hand).'))
+    lines.push(data.session.summary
+      ? t('**Compacted:** the model gets a summary instead of the messages above the divider ({n} characters).', { n: num(data.session.summary.length) })
+      : t('**Compacted:** not yet; the model gets every message.'))
+    return lines.join('\n\n')
+  }
+
+  function usageText() {
+    const tr = data.turns
+    const sum = (f) => tr.reduce((n, x) => n + (f(x) || 0), 0)
+    const secs = sum((x) => (x.finished_at ? (new Date(x.finished_at) - new Date(x.created_at)) / 1000 : 0))
+    const gen = sum((x) => x.gen_tokens), genMs = sum((x) => x.gen_ms)
+    const models = [...new Set(tr.map((x) => x.model.replace(/^.*\//, '').replace(/\.gguf$/, '')).filter(Boolean))]
+    return [`| | |\n|---|---|`,
+      `| ${t('Turns')} | ${tr.length} |`,
+      `| ${t('Tokens read')} | ${num(sum((x) => x.tokens_in))} |`,
+      `| ${t('Tokens written')} | ${num(sum((x) => x.tokens_out))} |`,
+      `| ${t('Tool calls')} | ${data.tool_calls.length} |`,
+      `| ${t('Time answering')} | ${dur(secs)} |`,
+      `| ${t('Generation speed')} | ${genMs ? (gen / (genMs / 1000)).toFixed(1) + ' tok/s' : '-'} |`,
+      `| ${t('Models')} | ${cell(models.join(', ') || '-')} |`].join('\n')
+  }
+
+  async function statusNote() {
+    let s
+    try {
+      s = await get('/status')
+    } catch (e) {
+      toast(e.message)
+      return
+    }
+    const ok = (up) => (up ? t('up') : t('down'))
+    const model = app.models.active || app.models.default
+    const lines = [`| | |\n|---|---|`,
+      `| ${t('Model')} | ${cell(model)} (${currentLoaded ? t('loaded') : t('not loaded: the next answer starts it')}) |`,
+      `| ${t('Memory')} | ${ok(s.memory?.up)}${s.memory?.error ? ': ' + cell(s.memory.error) : ''} |`]
+    if (s.database) lines.push(`| ${t('Database')} | ${ok(s.database.up)} |`)
+    for (const v of s.servers) lines.push(`| ${t('Tools')}: ${cell(v.name)} | ${ok(v.up)}, ${v.tools} ${t('tools')}${v.error ? ': ' + cell(v.error) : ''} |`)
+    note('/status', lines.join('\n'))
+  }
+
+  async function retry() {
+    try {
+      const r = await post('/sessions/' + id + '/retry')
+      await load(id)
+      follow(r.turn_id)
+    } catch (e) {
+      toast(e.message)
+    }
+  }
+
+  function exportChat() {
+    const url = URL.createObjectURL(new Blob([markdown(data)], { type: 'text/markdown' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = (data.session.title || 'conversation').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) + '.md'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function modelCommand(a) {
+    if (!a) {
+      const list = app.models.switchable ? app.models.models : [{ id: app.models.default, context_length: app.models.default_context_length }]
+      note('/model', `| ${t('Model')} | ${t('Context')} | |\n|---|---|---|\n` + list.map((m) =>
+        `| ${cell(m.id)}${m.id === (current || app.models.default) ? ' **(' + t('in use') + ')**' : ''} | ${m.context_length ? ktok(m.context_length) : '-'} | ${[m.loaded && t('loaded'), m.vision && t('sees images'), m.id === app.models.default && t('default')].filter(Boolean).join(', ')} |`).join('\n'))
+      return
+    }
+    if (!app.models.switchable) {
+      toast(t('This Athena has one model: {m}', { m: app.models.default }))
+      return
+    }
+    const ids = app.models.models.map((m) => m.id)
+    const hit = a === 'default' ? app.models.default : ids.includes(a) ? a : ids.filter((m) => m.startsWith(a)).length === 1 ? ids.find((m) => m.startsWith(a)) : ''
+    if (!hit) {
+      toast(t('No single model matches "{a}". /model lists them.', { a }))
+      return
+    }
+    await pickModel(hit === app.models.default ? '' : hit)
+  }
+
+  function reasoningCommand(a) {
+    if (!reasoningLevels.length) {
+      toast(t('The current model takes no reasoning level.'))
+      return
+    }
+    if (!a) {
+      note('/reasoning', t('**Now:** {r}. **This model takes:** {l}, or auto ({x}).', { r: reasoning || t('auto ({l})', { l: reasoningAuto || t('model default') }), l: reasoningLevels.join(', '), x: reasoningAuto || t('model default') }))
+      return
+    }
+    if (a === 'auto') pickReasoning('')
+    else if (reasoningLevels.includes(a) || (app.models.reasoning_levels || []).includes(a)) pickReasoning(a)
+    else {
+      toast(t('"{a}" is not a level: {l} or auto.', { a, l: reasoningLevels.join(', ') }))
+      return
+    }
+    toast(t('Reasoning: {r}', { r: a }))
+  }
+
+  async function remember(a) {
+    if (!a) {
+      toast(t('Write what to remember: /remember I prefer metric units'))
+      return
+    }
+    try {
+      const r = await post('/memory/items', { text: a, kind: 'fact' })
+      toast(r.replaced ? t('Updated a very similar memory instead of adding a copy.') : t('Remembered.'))
+    } catch (e) {
+      toast(e.message)
+    }
+  }
+
+  // the list under the box while a command's name is typed
+  let menuIndex = $state(0)
+  let menuClosed = $state(false) // Escape closes it until the text no longer starts with a slash
+  let menu = $derived.by(() => {
+    const m = /^\/([\w-]*)$/.exec(input)
+    return m && !menuClosed ? suggest(m[1], app.commands) : []
+  })
+  let menuSel = $derived(Math.min(menuIndex, Math.max(0, menu.length - 1)))
+
+  // choose: Tab writes the command out for its text; Enter runs one that needs no text
+  function choose(c, run) {
+    if (run && !c.args.startsWith('<')) send('/' + c.name)
+    else input = '/' + c.name + ' '
   }
 
   async function remove() {
@@ -289,12 +535,12 @@
 
   // the model summarizes the conversation; the summary stands in for its messages from then on (they stay on screen)
   let compacting = $state(false)
-  async function compact() {
-    if (!confirm(t('Compact this conversation? The model summarizes it, and from then on it gets the summary instead of the messages. You still see them here.'))) return
+  async function compact(focus = '', ask = true) {
+    if (ask && !confirm(t('Compact this conversation? The model summarizes it, and from then on it gets the summary instead of the messages. You still see them here.'))) return
     const sid = id
     compacting = true
     try {
-      await post('/sessions/' + sid + '/compact')
+      await post('/sessions/' + sid + '/compact', { focus })
     } catch (e) {
       toast(e.message)
     }
@@ -303,6 +549,22 @@
   }
 
   function keydown(e) {
+    if (menu.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        menuIndex = (menuSel + (e.key === 'ArrowDown' ? 1 : menu.length - 1)) % menu.length
+        return
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+        e.preventDefault()
+        choose(menu[menuSel], e.key === 'Enter')
+        return
+      }
+      if (e.key === 'Escape') {
+        menuClosed = true
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(max-width: 760px)').matches) {
       e.preventDefault()
       send()
@@ -390,6 +652,7 @@
 
   $effect(() => {
     load(id)
+    notes = []
     const cur = id
     untrack(() => voiceMode.on && voiceMode.session !== cur && stopLive()) // live mode belongs to one conversation
     return () => {
@@ -455,7 +718,7 @@
         {/if}
       </div>
       {#if data}
-        <button class="ghost icon-btn" onclick={compact} disabled={compacting || !!live || !data.messages.length}
+        <button class="ghost icon-btn" onclick={() => compact()} disabled={compacting || !!live || !data.messages.length}
           title={compacting ? t('Compacting...') : t('Compact: the model summarizes the conversation, so it takes less context')}
           aria-label={t('Compact')}><Icon name={compacting ? 'jobs' : 'collapse'} size={16} /></button>
         <button class="ghost icon-btn" onclick={rename} title={t('Rename')} aria-label={t('Rename')}><Icon name="edit" size={16} /></button>
@@ -539,6 +802,15 @@
           {/if}
         </div>
       {/if}
+      {#each notes as n (n.id)}
+        <div class="cmd-note">
+          <div class="cmd-note-head mono-sm">
+            <span>{n.title}</span>
+            <button class="ghost icon-btn" onclick={() => (notes = notes.filter((x) => x.id !== n.id))} aria-label={t('Close')}><Icon name="close" size={14} /></button>
+          </div>
+          <Answer text={n.body} />
+        </div>
+      {/each}
     </div>
 
     <div class="composer-wrap">
@@ -570,7 +842,21 @@
           {/if}
           <div class="mono-sm muted">{t('Attached files count as outside text: actions and messages in this conversation will ask you first.')}</div>
         {/if}
-        <textarea bind:value={input} use:autosize onkeydown={keydown} onpaste={paste} rows="1" placeholder={t('Message Athena')} aria-label={t('Message')} disabled={sending}></textarea>
+        {#if menu.length}
+          <ul class="cmd-menu" role="listbox" aria-label={t('Commands')}>
+            {#each menu as c, i (c.name)}
+              <li role="option" aria-selected={i === menuSel}>
+                <button type="button" class:active={i === menuSel} onmousedown={(e) => e.preventDefault()} onclick={() => choose(c, false)}>
+                  <span class="cmd-name">/{c.name}{#if c.args}<span class="muted">{c.args}</span>{/if}</span>
+                  <span class="cmd-desc">{c.desc}</span>
+                  {#if !c.builtin}<span class="tag">{t('yours')}</span>{/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <textarea bind:value={input} use:autosize onkeydown={keydown} onpaste={paste} rows="1" placeholder={t('Message Athena, or / for commands')} aria-label={t('Message')} disabled={sending}
+          oninput={() => { menuIndex = 0; if (!input.startsWith('/')) menuClosed = false }}></textarea>
         <div class="composer-bar">
           <input type="file" multiple bind:this={picker} class="file-input" onchange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = '' }} />
           <button type="button" class="ghost icon-btn" onclick={() => picker.click()} title={t('Attach files: images, documents, code (up to {n} MB each)', { n: MAX_MB })} aria-label={t('Attach files')}><Icon name="attach" size={17} /></button>

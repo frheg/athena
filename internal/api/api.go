@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,9 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("PATCH /api/sessions/{id}", a.patchSession)
 	m.HandleFunc("DELETE /api/sessions/{id}", a.deleteSession)
 	m.HandleFunc("POST /api/sessions/{id}/compact", a.compactSession)
+	m.HandleFunc("POST /api/sessions/{id}/retry", a.retrySession)
+	m.HandleFunc("GET /api/commands", a.listCommands)
+	m.HandleFunc("PUT /api/commands", a.saveCommands)
 	m.HandleFunc("POST /api/sessions/{id}/messages", a.postMessage)
 	m.HandleFunc("GET /api/turns/{id}", a.getTurn)
 	m.HandleFunc("GET /api/turns/{id}/events", a.turnEvents)
@@ -279,12 +283,24 @@ func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// compactSession summarizes a conversation by hand and returns it as it is then. It waits for the model, so it goes
-// on when the browser leaves (a phone locks): the next load shows the result.
+// compactSession summarizes a conversation by hand and returns it as it is then; focus (optional) says what the
+// summary should keep. It waits for the model, so it goes on when the browser leaves (a phone locks): the next load
+// shows the result.
 func (a *API) compactSession(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Focus string `json:"focus"`
+	}
+	if err := decode(r, &in); err != nil {
+		fail(w, err)
+		return
+	}
+	if len(in.Focus) > 2000 {
+		fail(w, bad("focus is longer than 2000 characters"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
 	defer cancel()
-	s, err := a.E.Compact(ctx, a.owner(r), r.PathValue("id"))
+	s, err := a.E.Compact(ctx, a.owner(r), r.PathValue("id"), in.Focus)
 	if errors.Is(err, engine.ErrNothingToCompact) {
 		err = bad("%v", err)
 	}
@@ -293,6 +309,85 @@ func (a *API) compactSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"session": s})
+}
+
+// retrySession answers the conversation's last message again, in a new turn.
+func (a *API) retrySession(w http.ResponseWriter, r *http.Request) {
+	turn, err := a.E.Retry(r.Context(), a.owner(r), r.PathValue("id"), "user")
+	if errors.Is(err, engine.ErrNothingToRetry) {
+		err = bad("%v", err)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 202, map[string]string{"turn_id": turn})
+}
+
+// Command is a slash command the user made: /name in the chat sends prompt, with $ARGS replaced by what follows.
+type Command struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Prompt      string `json:"prompt"`
+}
+
+var commandName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// commandsKey is the setting that holds a user's commands, as JSON.
+func commandsKey(owner string) string { return "commands:" + owner }
+
+func (a *API) listCommands(w http.ResponseWriter, r *http.Request) {
+	cmds := []Command{}
+	if v, err := a.E.Store.Setting(r.Context(), commandsKey(a.owner(r))); err != nil {
+		fail(w, err)
+		return
+	} else if v != "" {
+		_ = json.Unmarshal([]byte(v), &cmds)
+	}
+	writeJSON(w, 200, map[string]any{"commands": cmds})
+}
+
+// saveCommands replaces the user's commands with the list sent.
+func (a *API) saveCommands(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Commands []Command `json:"commands"`
+	}
+	if err := decode(r, &in); err != nil {
+		fail(w, err)
+		return
+	}
+	if len(in.Commands) > 100 {
+		fail(w, bad("at most 100 commands"))
+		return
+	}
+	seen := map[string]bool{}
+	for i, c := range in.Commands {
+		c.Name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.Name)), "/")
+		c.Description, c.Prompt = strings.TrimSpace(c.Description), strings.TrimSpace(c.Prompt)
+		switch {
+		case !commandName.MatchString(c.Name):
+			fail(w, bad("/%s: a name is a lowercase letter, then up to 31 letters, digits or dashes", c.Name))
+			return
+		case seen[c.Name]:
+			fail(w, bad("/%s is there twice", c.Name))
+			return
+		case c.Prompt == "" || len(c.Prompt) > 20000:
+			fail(w, bad("/%s: the prompt must have 1 to 20000 characters", c.Name))
+			return
+		case len(c.Description) > 200:
+			fail(w, bad("/%s: the description is longer than 200 characters", c.Name))
+			return
+		}
+		seen[c.Name] = true
+		in.Commands[i] = c
+	}
+	b, _ := json.Marshal(in.Commands)
+	if err := a.E.Store.SetSetting(r.Context(), commandsKey(a.owner(r)), string(b)); err != nil {
+		fail(w, err)
+		return
+	}
+	_ = a.E.Store.Audit(r.Context(), a.owner(r), "user", nil, nil, "commands.save", "", map[string]int{"commands": len(in.Commands)})
+	writeJSON(w, 200, map[string]any{"commands": in.Commands})
 }
 
 func (a *API) postMessage(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,11 @@ type Result struct {
 	TokensIn  int
 	TokensOut int
 	Endpoint  string // "primary" or "fallback"
+	// GenTokens were generated in GenMs: the generation speed, without reading the prompt, loading the model or
+	// queueing. From the server's own timings (llama.cpp) when it sends them, else measured on the stream from the
+	// first generated token to the last. Zero when neither is known.
+	GenTokens int
+	GenMs     float64
 }
 
 // Events reports progress while a call runs. All fields may be nil.
@@ -309,8 +314,10 @@ func (c *Client) call(ctx context.Context, ep Endpoint, msgs []Message, tools []
 type delta struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"` // not shown; only to time generation
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -330,6 +337,17 @@ type delta struct {
 		Prompt     int `json:"prompt_tokens"`
 		Completion int `json:"completion_tokens"`
 	} `json:"usage"`
+	Timings *struct { // llama.cpp's server, in the last chunk
+		PredictedN  int     `json:"predicted_n"`
+		PredictedMs float64 `json:"predicted_ms"`
+	} `json:"timings"`
+}
+
+// setGen takes the generation timing from the server's timings, if it sent them.
+func (res *Result) setGen(d delta) {
+	if d.Timings != nil && d.Timings.PredictedMs > 0 {
+		res.GenTokens, res.GenMs = d.Timings.PredictedN, d.Timings.PredictedMs
+	}
 }
 
 // thinkFilter drops <think>...</think> blocks that some models put into the visible answer.
@@ -381,12 +399,15 @@ func (f *thinkFilter) flush() string {
 	return s
 }
 
+var clock = time.Now // tests set it
+
 func parseStream(r io.Reader, ev Events) (Result, error) {
 	var res Result
 	var text strings.Builder
 	calls := map[int]*ToolCall{}
 	order := []int{}
 	tf := &thinkFilter{}
+	var first, last time.Time // the first and the last generated token, for servers that send no timings
 	emit := func(s string) {
 		if s == "" {
 			return
@@ -417,7 +438,15 @@ func parseStream(r io.Reader, ev Events) (Result, error) {
 		if d.Usage != nil {
 			res.TokensIn, res.TokensOut = d.Usage.Prompt, d.Usage.Completion
 		}
+		res.setGen(d)
 		for _, ch := range d.Choices {
+			if ch.Delta.Content != "" || ch.Delta.ReasoningContent != "" || ch.Delta.Reasoning != "" || len(ch.Delta.ToolCalls) > 0 {
+				t := clock()
+				if first.IsZero() {
+					first = t
+				}
+				last = t
+			}
 			emit(tf.feed(ch.Delta.Content))
 			for _, tc := range ch.Delta.ToolCalls {
 				c, ok := calls[tc.Index]
@@ -441,6 +470,10 @@ func parseStream(r io.Reader, ev Events) (Result, error) {
 		return res, fmt.Errorf("reading the model's stream: %w", err)
 	}
 	emit(tf.flush())
+	if res.GenMs == 0 && res.TokensOut > 1 && last.After(first) {
+		// the first token comes after the prompt is read, so the time runs from it, for the tokens after it
+		res.GenTokens, res.GenMs = res.TokensOut-1, float64(last.Sub(first).Microseconds())/1000
+	}
 	res.Content = strings.TrimSpace(text.String())
 	for i, idx := range order {
 		c := calls[idx]
@@ -463,6 +496,7 @@ func parseWhole(r io.Reader, ev Events) (Result, error) {
 	if d.Usage != nil {
 		res.TokensIn, res.TokensOut = d.Usage.Prompt, d.Usage.Completion
 	}
+	res.setGen(d)
 	for _, ch := range d.Choices {
 		if ch.Message != nil {
 			res.Content = strings.TrimSpace(thinkRe.ReplaceAllString(ch.Message.Content, ""))

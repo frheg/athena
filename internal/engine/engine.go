@@ -476,8 +476,11 @@ func (e *Engine) run(ctx context.Context, owner, sessionID, turnID, principal st
 		}
 		e.audit(ctx, owner, principal, sessionID, turnID, "model.call", "", map[string]any{"model": res.Model, "endpoint": res.Endpoint,
 			"tokens_in": res.TokensIn, "tokens_out": res.TokensOut, "tool_calls": len(res.ToolCalls), "round": rounds,
-			"reasoning": client.EffortFor(client.Primary.Model)})
+			"reasoning": client.EffortFor(client.Primary.Model), "gen_tokens": res.GenTokens, "gen_ms": int(res.GenMs)})
 		_ = e.Store.SetTurn(ctx, turnID, "running", res.Model, "", rounds, res.TokensIn, res.TokensOut)
+		if res.GenMs > 0 {
+			_ = e.Store.AddGeneration(ctx, turnID, res.GenTokens, res.GenMs)
+		}
 
 		if len(res.ToolCalls) == 0 || finalRound {
 			content := res.Content

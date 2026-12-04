@@ -314,8 +314,10 @@
       if (final && turns.has(m.turn_id)) {
         const tr = turns.get(m.turn_id)
         const secs = tr.finished_at ? (new Date(tr.finished_at) - new Date(tr.created_at)) / 1000 : null
+        // generation speed: the tokens over the time spent generating them, not the whole turn (reading the
+        // prompt, loading the model and tool calls are in secs); unknown for turns from before it was recorded
         meta = { model: tr.model.replace(/^.*\//, '').replace(/\.gguf$/, ''), tokens: tr.tokens_in + tr.tokens_out,
-          secs, tools: callsPerTurn.get(tr.id) || 0, tps: secs ? tr.tokens_out / secs : 0 }
+          secs, tools: callsPerTurn.get(tr.id) || 0, tps: tr.gen_ms > 0 ? tr.gen_tokens / (tr.gen_ms / 1000) : 0 }
       }
       return { ...m, calls, meta }
     })
@@ -448,8 +450,8 @@
                 {/if}
                 {#if m.meta.model}<span>{m.meta.model}</span>{/if}
                 <span class="num">{num(m.meta.tokens)} tok</span>
-                {#if m.meta.secs != null}<span class="num">{dur(m.meta.secs)}</span>{/if}
-                {#if m.meta.tps > 0}<span class="num">{m.meta.tps.toFixed(1)} tok/s</span>{/if}
+                {#if m.meta.secs != null}<span class="num" title={t('The whole answer, from sending to done')}>{dur(m.meta.secs)}</span>{/if}
+                {#if m.meta.tps > 0}<span class="num" title={t('Generation speed: tokens per second while the model writes, without reading the prompt or waiting')}>{m.meta.tps.toFixed(1)} tok/s</span>{/if}
                 {#if m.meta.tools}<span class="num">{m.meta.tools} {m.meta.tools === 1 ? t('tool') : t('tools')}</span>{/if}
               </div>
             {/if}

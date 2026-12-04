@@ -95,6 +95,8 @@ type Turn struct {
 	Rounds     int        `json:"rounds"`
 	TokensIn   int        `json:"tokens_in"`
 	TokensOut  int        `json:"tokens_out"`
+	GenTokens  int        `json:"gen_tokens"` // tokens generated in GenMs: the generation speed, without prompt reading or waits
+	GenMs      float64    `json:"gen_ms"`
 	CreatedAt  time.Time  `json:"created_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
@@ -323,36 +325,36 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID, owner, principal 
 // Turn returns one turn of owner.
 func (s *Store) Turn(ctx context.Context, owner, id string) (Turn, error) {
 	var t Turn
-	err := s.DB.QueryRow(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, created_at, finished_at
+	err := s.DB.QueryRow(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, gen_tokens, gen_ms, created_at, finished_at
 		FROM turns WHERE id = $1 AND ($2 = '' OR owner = $2)`, id, owner).
-		Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.CreatedAt, &t.FinishedAt)
+		Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.GenTokens, &t.GenMs, &t.CreatedAt, &t.FinishedAt)
 	return t, notFound(err)
 }
 
 // Turns lists the turns of a session.
 func (s *Store) Turns(ctx context.Context, sessionID string) ([]Turn, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, created_at, finished_at
+	rows, err := s.DB.Query(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, gen_tokens, gen_ms, created_at, finished_at
 		FROM turns WHERE session_id = $1 ORDER BY created_at`, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Turn, error) {
 		var t Turn
-		err := r.Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.CreatedAt, &t.FinishedAt)
+		err := r.Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.GenTokens, &t.GenMs, &t.CreatedAt, &t.FinishedAt)
 		return t, err
 	})
 }
 
 // TurnsByStatus lists turns in a status (for resuming after a restart).
 func (s *Store) TurnsByStatus(ctx context.Context, status string) ([]Turn, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, created_at, finished_at
+	rows, err := s.DB.Query(ctx, `SELECT id, session_id, owner, principal, status, model, error, rounds, tokens_in, tokens_out, gen_tokens, gen_ms, created_at, finished_at
 		FROM turns WHERE status = $1 ORDER BY created_at`, status)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Turn, error) {
 		var t Turn
-		err := r.Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.CreatedAt, &t.FinishedAt)
+		err := r.Scan(&t.ID, &t.SessionID, &t.Owner, &t.Principal, &t.Status, &t.Model, &t.Error, &t.Rounds, &t.TokensIn, &t.TokensOut, &t.GenTokens, &t.GenMs, &t.CreatedAt, &t.FinishedAt)
 		return t, err
 	})
 }
@@ -362,6 +364,12 @@ func (s *Store) SetTurn(ctx context.Context, id, status, model, errText string, 
 	_, err := s.DB.Exec(ctx, `UPDATE turns SET status = $2, model = CASE WHEN $3 = '' THEN model ELSE $3 END, error = $4,
 		rounds = GREATEST(rounds, $5), tokens_in = tokens_in + $6, tokens_out = tokens_out + $7,
 		finished_at = CASE WHEN $2 IN ('done','failed','cancelled') THEN now() ELSE NULL END WHERE id = $1`, id, status, model, errText, rounds, in, out)
+	return err
+}
+
+// AddGeneration adds a model call's generated tokens and the time it spent generating them to a turn.
+func (s *Store) AddGeneration(ctx context.Context, id string, tokens int, ms float64) error {
+	_, err := s.DB.Exec(ctx, `UPDATE turns SET gen_tokens = gen_tokens + $2, gen_ms = gen_ms + $3 WHERE id = $1`, id, tokens, ms)
 	return err
 }
 

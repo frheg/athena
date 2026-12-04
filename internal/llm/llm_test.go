@@ -139,3 +139,28 @@ func TestThinkFilterAcrossChunks(t *testing.T) {
 		t.Errorf("got %q", out)
 	}
 }
+
+func TestGenerationTiming(t *testing.T) {
+	// llama.cpp sends its own timings in the last chunk: those win
+	res, err := parseStream(strings.NewReader("data: "+`{"choices":[{"delta":{"content":"hi"}}]}`+"\n\n"+
+		"data: "+`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":141},"timings":{"prompt_n":5,"prompt_ms":274.9,"predicted_n":141,"predicted_ms":2837.9}}`+"\n\n"), Events{})
+	if err != nil || res.GenTokens != 141 || res.GenMs != 2837.9 {
+		t.Errorf("server timings: %+v %v", res, err)
+	}
+
+	// without them: from the first generated token (thinking counts) to the last, so the wait before it is left out
+	defer func(c func() time.Time) { clock = c }(clock)
+	t0 := time.Now()
+	ticks := []time.Duration{0, time.Second, 1500 * time.Millisecond, 2 * time.Second} // one per generated token
+	clock = func() time.Time { d := ticks[0]; ticks = ticks[1:]; return t0.Add(d) }
+	stream := ""
+	for _, c := range []string{`{"choices":[{"delta":{"role":"assistant"}}]}`, `{"choices":[{"delta":{"reasoning_content":"hm"}}]}`,
+		`{"choices":[{"delta":{"content":"a"}}]}`, `{"choices":[{"delta":{"content":"b"}}]}`, `{"choices":[{"delta":{"content":"c"}}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":21}}`} {
+		stream += "data: " + c + "\n\n"
+	}
+	res, err = parseStream(strings.NewReader(stream), Events{})
+	if err != nil || res.GenTokens != 20 || res.GenMs != 2000 {
+		t.Errorf("measured: %+v %v", res, err)
+	}
+}

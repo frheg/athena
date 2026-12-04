@@ -220,3 +220,10 @@ what seemed right, and any of them can be changed. Newest last.
     a model's own levels least to most (`qwen4=off|low|high|xhigh`, off standing for none), and core sends the
     level nearest the pick, a tie going to the lower. The picker shows the current model's levels, and auto shows
     what REASONING_DEFAULT becomes for it. A model listed without levels takes the whole scale, as before.
+71. **tok/s is the generation speed** (asked for: it read low). It was the answer's tokens over the whole turn, so
+    reading the prompt, loading the model, queueing and tool calls all counted. Now each model call records the
+    tokens it generated and the time it spent generating them, from the server's own `timings` (llama.cpp sends
+    `predicted_n` and `predicted_ms` in the last chunk) or, from servers that send none, measured on the stream
+    from the first generated token to the last. A turn sums its calls (`gen_tokens`, `gen_ms`); thinking tokens
+    count, since the model generates them too. The duration next to it stays the whole turn. Turns from before
+    show no tok/s.

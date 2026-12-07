@@ -496,9 +496,11 @@ a.file-chip:hover { border-color: var(--line-2); background: var(--sunken); }
   background: transparent; border-radius: var(--radius-s); box-shadow: none; }
 .cmd-menu button.active, .cmd-menu button:hover { background: var(--sunken); }
 .cmd-name { font-family: var(--mono); font-size: 0.85rem; white-space: nowrap; color: var(--ink); }
-.cmd-name .muted { margin-left: 0.4em; }
+.cmd-name .muted, .cmd-value { margin-left: 0.4em; }
+/* after a command's name: what it takes and does, while its text is typed */
+.cmd-hint { display: flex; align-items: baseline; gap: 0.75rem; margin: 0 0 0.4rem; padding: 0.4rem 0.8rem; border-bottom: 1px solid var(--line); }
 .cmd-desc { flex: 1; min-width: 0; font-size: 0.85rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-note { width: 100%; max-width: 760px; margin: 0 auto; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); }
 .cmd-note-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); margin-bottom: 0.3rem; }
 .cmd-form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
-@media (max-width: 760px) { .cmd-desc { white-space: normal; } .cmd-menu button { flex-direction: column; gap: 0.1rem; } }
+@media (max-width: 760px) { .cmd-desc { white-space: normal; } .cmd-menu button, .cmd-hint { flex-direction: column; gap: 0.1rem; } }

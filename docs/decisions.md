@@ -248,7 +248,9 @@ what seemed right, and any of them can be changed. Newest last.
 74. **Slash commands, as in Claude Code** (asked for). A message that starts with `/name` and names a command runs it
     instead of being sent; any other text that starts with a slash (a path) is sent as it is. Typing `/` opens a
     list under the box that filters as you type: arrows move, Tab writes the command out for its text, Enter runs
-    one that needs none. Built in: help, new (clear), compact [what to keep], context, usage, retry, stop, rename,
+    one that needs none. Once the name is written, a hint over the box says what the command takes and does while
+    its text is typed; `/model` and `/reasoning` list the models and levels that fit what is typed instead (Enter
+    or a click picks one; Enter with nothing typed after the name runs the command itself). Built in: help, new (clear), compact [what to keep], context, usage, retry, stop, rename,
     export (Markdown), delete, model [name], reasoning (think) [level], remember, memory [search], remind, job
     [prompt], live, speak, status. What a command shows (help, context, usage, status, model, reasoning) is a card
     in the chat that is not part of the conversation and goes when another one opens. `/retry` deletes the last

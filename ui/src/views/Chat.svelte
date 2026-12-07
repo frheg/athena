@@ -506,18 +506,37 @@
     }
   }
 
-  // the list under the box while a command's name is typed
+  // the list under the box while a command's name is typed; after the name, the command's hint, and for /model and
+  // /reasoning the values that fit what is typed
   let menuIndex = $state(0)
   let menuClosed = $state(false) // Escape closes it until the text no longer starts with a slash
+  let menuMoved = $state(false) // arrows were used since the last keystroke
+  let hint = $derived.by(() => {
+    const m = /^\/([\w-]+)\s([\s\S]*)$/.exec(input)
+    const c = m && !menuClosed && find(m[1].toLowerCase(), app.commands)
+    return c ? { ...c, typed: m[2] } : null
+  })
   let menu = $derived.by(() => {
     const m = /^\/([\w-]*)$/.exec(input)
-    return m && !menuClosed ? suggest(m[1], app.commands) : []
+    if (m) return menuClosed ? [] : suggest(m[1], app.commands)
+    if (!hint || /\s/.test(hint.typed.trimEnd())) return []
+    const values = hint.name === 'model' && app.models.switchable
+      ? [{ value: 'default', desc: app.models.default }, ...app.models.models.map((x) => ({ value: x.id,
+          desc: [x.context_length && ktok(x.context_length), x.loaded && t('loaded'), x.vision && t('sees images')].filter(Boolean).join(', ') }))]
+      : hint.name === 'reasoning' && reasoningLevels.length
+        ? [...reasoningLevels, 'auto'].map((v) => ({ value: v, desc: v === (reasoning || 'auto') ? t('now') : v === 'auto' ? reasoningAuto || t('model default') : '' }))
+        : []
+    const p = hint.typed.trim().toLowerCase()
+    return values.filter((v) => v.value.startsWith(p)).map((v) => ({ ...v, name: hint.name, args: '' }))
   })
   let menuSel = $derived(Math.min(menuIndex, Math.max(0, menu.length - 1)))
 
-  // choose: Tab writes the command out for its text; Enter runs one that needs no text
+  // choose: Tab writes the command (or value) out; Enter runs a value, or a command that needs no text
   function choose(c, run) {
-    if (run && !c.args.startsWith('<')) send('/' + c.name)
+    if (c.value) {
+      if (run) send('/' + c.name + ' ' + c.value)
+      else input = '/' + c.name + ' ' + c.value
+    } else if (run && !c.args.startsWith('<')) send('/' + c.name)
     else input = '/' + c.name + ' '
   }
 
@@ -553,9 +572,12 @@
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         menuIndex = (menuSel + (e.key === 'ArrowDown' ? 1 : menu.length - 1)) % menu.length
+        menuMoved = true
         return
       }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+      // Enter after "/reasoning " with nothing picked runs the command itself (it shows the level), not the first value
+      const valueUnpicked = menu[menuSel].value && !hint.typed.trim() && !menuMoved
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !valueUnpicked)) {
         e.preventDefault()
         choose(menu[menuSel], e.key === 'Enter')
         return
@@ -844,19 +866,28 @@
         {/if}
         {#if menu.length}
           <ul class="cmd-menu" role="listbox" aria-label={t('Commands')}>
-            {#each menu as c, i (c.name)}
+            {#each menu as c, i (c.value ?? c.name)}
               <li role="option" aria-selected={i === menuSel}>
-                <button type="button" class:active={i === menuSel} onmousedown={(e) => e.preventDefault()} onclick={() => choose(c, false)}>
-                  <span class="cmd-name">/{c.name}{#if c.args}<span class="muted">{c.args}</span>{/if}</span>
+                <button type="button" class:active={i === menuSel} onmousedown={(e) => e.preventDefault()} onclick={() => choose(c, !!c.value)}>
+                  {#if c.value}
+                    <span class="cmd-name">/{c.name}<span class="cmd-value">{c.value}</span></span>
+                  {:else}
+                    <span class="cmd-name">/{c.name}{#if c.args}<span class="muted">{c.args}</span>{/if}</span>
+                  {/if}
                   <span class="cmd-desc">{c.desc}</span>
-                  {#if !c.builtin}<span class="tag">{t('yours')}</span>{/if}
+                  {#if !c.builtin && !c.value}<span class="tag">{t('yours')}</span>{/if}
                 </button>
               </li>
             {/each}
           </ul>
+        {:else if hint}
+          <div class="cmd-hint" aria-live="polite">
+            <span class="cmd-name">/{hint.name}{#if hint.args}<span class="muted">{hint.args}</span>{/if}</span>
+            <span class="cmd-desc">{hint.desc}</span>
+          </div>
         {/if}
         <textarea bind:value={input} use:autosize onkeydown={keydown} onpaste={paste} rows="1" placeholder={t('Message Athena, or / for commands')} aria-label={t('Message')} disabled={sending}
-          oninput={() => { menuIndex = 0; if (!input.startsWith('/')) menuClosed = false }}></textarea>
+          oninput={() => { menuIndex = 0; menuMoved = false; if (!input.startsWith('/')) menuClosed = false }}></textarea>
         <div class="composer-bar">
           <input type="file" multiple bind:this={picker} class="file-input" onchange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = '' }} />
           <button type="button" class="ghost icon-btn" onclick={() => picker.click()} title={t('Attach files: images, documents, code (up to {n} MB each)', { n: MAX_MB })} aria-label={t('Attach files')}><Icon name="attach" size={17} /></button>
